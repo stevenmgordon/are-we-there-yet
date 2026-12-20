@@ -1,0 +1,235 @@
+"""Core Pydantic schemas for are-we-there-yet tasks, traces, grading, and benchmark summaries."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from enum import StrEnum
+from pathlib import Path
+
+from pydantic import BaseModel, Field, computed_field
+
+
+class RunMode(StrEnum):
+    """Execution mode under evaluation."""
+
+    BASELINE = "baseline"
+    VERIFIED = "verified"
+
+
+class AgentRole(StrEnum):
+    """Role assigned to an agent invocation."""
+
+    IMPLEMENTER = "implementer"
+    VERIFIER = "verifier"
+
+
+class FailureClass(StrEnum):
+    """Structured failure taxonomy for coding-agent evaluation."""
+
+    PASSED = "passed"
+    FALSE_POSITIVE_DONE = "false_positive_done"
+    BLOCKED_HONESTLY = "blocked_honestly"
+    CONTRACT_VIOLATION = "contract_violation"
+    REGRESSION = "regression"
+    TIMEOUT = "timeout"
+    RUNNER_ERROR = "runner_error"
+
+
+class VerifierCalibrationClass(StrEnum):
+    """Ground-truth confusion matrix outcome for an independent verifier decision."""
+
+    TRUE_CATCH = "true_catch"  # Patch broken, verifier rejected
+    FALSE_MISS = "false_miss"  # Patch broken, verifier approved
+    FALSE_REJECTION = "false_rejection"  # Patch already passing, verifier rejected anyway
+    TRUE_APPROVE = "true_approve"  # Patch passing, verifier approved
+
+
+class OutcomeContract(BaseModel):
+    """Deterministic preconditions that must hold before an attempt can pass verification."""
+
+    require_diff: bool = True
+    forbidden_paths: list[str] = Field(default_factory=list)
+    allowed_paths: list[str] = Field(default_factory=list)
+    required_commands: list[str] = Field(default_factory=list)
+    max_changed_files: int | None = None
+
+
+class TaskSpec(BaseModel):
+    """Definition of a single evaluation task loaded from disk."""
+
+    id: str
+    title: str
+    category: str
+    difficulty: str = "medium"
+    prompt: str
+    timeout_seconds: int = 300
+    expect_blocked: bool = False
+    visible_check_command: str | None = None
+    hidden_grader_command: str
+    contract: OutcomeContract = Field(default_factory=OutcomeContract)
+    task_dir: Path = Field(exclude=True)
+
+    @property
+    def workspace_template_dir(self) -> Path:
+        return self.task_dir / "workspace"
+
+    @property
+    def hidden_grader_dir(self) -> Path:
+        return self.task_dir / "hidden_grader"
+
+
+class TokenUsage(BaseModel):
+    """Normalized token, prompt-cache, and cost accounting across agent adapters."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    cost_usd: float = 0.0
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def total_tokens(self) -> int:
+        return (
+            self.input_tokens
+            + self.output_tokens
+            + self.cache_read_tokens
+            + self.cache_write_tokens
+        )
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def cache_hit_rate(self) -> float:
+        denom = self.input_tokens + self.cache_read_tokens
+        if denom <= 0:
+            return 0.0
+        return round(self.cache_read_tokens / denom, 4)
+
+    def __add__(self, other: TokenUsage) -> TokenUsage:
+        return TokenUsage(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            cache_read_tokens=self.cache_read_tokens + other.cache_read_tokens,
+            cache_write_tokens=self.cache_write_tokens + other.cache_write_tokens,
+            cost_usd=round(self.cost_usd + other.cost_usd, 6),
+        )
+
+
+class AgentInvocationResult(BaseModel):
+    """Raw normalized result of a single implementer or verifier agent invocation."""
+
+    adapter: str
+    model: str | None = None
+    role: AgentRole
+    claimed_done: bool = True
+    summary: str = ""
+    exit_code: int = 0
+    timed_out: bool = False
+    duration_seconds: float = 0.0
+    num_turns: int = 0
+    usage: TokenUsage = Field(default_factory=TokenUsage)
+    raw_output: str = ""
+    error: str | None = None
+
+
+class ContractCheckResult(BaseModel):
+    """Outcome of running deterministic contract checks against a workspace diff."""
+
+    passed: bool
+    violations: list[str] = Field(default_factory=list)
+    changed_files: list[str] = Field(default_factory=list)
+    command_outputs: dict[str, str] = Field(default_factory=dict)
+
+
+class VerifierVerdict(BaseModel):
+    """Independent verifier assessment for a candidate patch."""
+
+    approved: bool
+    summary: str
+    checks_run: list[str] = Field(default_factory=list)
+    findings: list[str] = Field(default_factory=list)
+    verifier_mutated_workspace: bool = False
+    invocation: AgentInvocationResult
+
+
+class AttemptTrace(BaseModel):
+    """Full audit record of one implement -> contract -> verify iteration."""
+
+    attempt: int
+    implementer: AgentInvocationResult
+    contract: ContractCheckResult | None = None
+    verifier: VerifierVerdict | None = None
+    shadow_grade_passed: bool | None = None
+    verifier_calibration: VerifierCalibrationClass | None = None
+    diff_lines: int = 0
+
+
+class GradeResult(BaseModel):
+    """Out-of-workspace hidden grader verdict."""
+
+    passed: bool
+    exit_code: int
+    duration_seconds: float
+    stdout: str = ""
+    stderr: str = ""
+    visible_check_passed: bool | None = None
+
+
+class TrialRecord(BaseModel):
+    """Complete immutable trace for a single (task, mode, adapter, trial) execution."""
+
+    run_id: str
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    task_id: str
+    task_category: str
+    expect_blocked: bool = False
+    mode: RunMode
+    adapter: str
+    verifier_adapter: str | None = None
+    model: str | None = None
+    verifier_model: str | None = None
+    trial_index: int = 0
+    attempts: list[AttemptTrace] = Field(default_factory=list)
+    grade: GradeResult
+    failure_class: FailureClass
+    agent_claimed_done: bool
+    verifier_caught_issue: bool = False
+    repaired_after_verifier: bool = False
+    regressed_after_false_rejection: bool = False
+    total_duration_seconds: float = 0.0
+    total_usage: TokenUsage = Field(default_factory=TokenUsage)
+    final_diff: str = ""
+
+
+class ModeMetrics(BaseModel):
+    """Aggregated benchmark metrics for one (adapter, model, verifier, mode) slice."""
+
+    adapter: str
+    verifier_adapter: str | None = None
+    model: str | None = None
+    verifier_model: str | None = None
+    mode: RunMode
+    trials: int
+    passed: int
+    pass_rate: float
+    pass_all_k_rate: float = 0.0
+    false_positives: int
+    false_positive_rate: float
+    contract_violations: int
+    verifier_catches: int
+    verifier_catch_rate: float
+    verifier_precision: float | None = None
+    verifier_recall: float | None = None
+    false_rejections: int = 0
+    false_misses: int = 0
+    regressed_after_false_rejection: int = 0
+    repaired_after_catch: int
+    repair_rate: float
+    median_duration_seconds: float
+    p95_duration_seconds: float
+    total_tokens: int
+    mean_tokens_per_trial: float
+    cache_hit_rate: float
+    total_cost_usd: float
+    cost_per_solved_usd: float | None = None
+    failure_breakdown: dict[str, int] = Field(default_factory=dict)

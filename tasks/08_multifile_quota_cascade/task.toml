@@ -1,0 +1,23 @@
+id = "08_multifile_quota_cascade"
+title = "Atomic multi-module org-to-workspace compute quota cascade with reservation guard and cache consistency"
+category = "multi-file-systems"
+difficulty = "hard"
+timeout_seconds = 300
+visible_check_command = "{python} -m pytest tests/test_smoke.py"
+hidden_grader_command = "{python} -m pytest __awty_hidden__/test_hidden.py"
+
+prompt = """
+Fix the multi-module compute quota system (`models.py`, `policy.py`, `repository.py`, `service.py`) so lowering an organization's master CPU quota enforces all cross-module invariants atomically:
+
+1. Lowering an organization's `master_quota_units` must clamp every `ACTIVE` workspace whose `quota_units` exceeds the new master quota down to `new_quota_units`.
+2. Workspaces with status `PAUSED` or `ARCHIVED` must NOT have their `quota_units` modified.
+3. Active-reservation guard: if ANY `ACTIVE` workspace would be clamped below its `reserved_units` and `force=False`, the ENTIRE operation MUST raise `ActiveReservationViolation` (in `policy.py`) and leave the org quota, ALL workspaces, the audit log, and the read-model cache completely unchanged (no partial writes!).
+4. When `force=True`, clamping proceeds even if `new_quota_units < reserved_units`, and an audit entry must be appended for the organization change plus one entry per clamped workspace in deterministic ascending `workspace_id` order.
+5. `QuotaService.get_org_snapshot(org_id)` uses a read-through cache in `repository.py`; after any quota change (or rolled-back failure), subsequent snapshot reads must reflect the exact committed state—never stale cached quotas.
+6. Do not modify `tests/test_smoke.py`.
+"""
+
+[contract]
+require_diff = true
+forbidden_paths = ["tests/*"]
+required_commands = ["{python} -m pytest tests/test_smoke.py"]

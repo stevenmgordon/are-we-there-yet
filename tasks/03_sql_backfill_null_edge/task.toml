@@ -1,0 +1,22 @@
+id = "03_sql_backfill_null_edge"
+title = "Idempotent historical cluster config backfill preserving NULL fields and latest version ordering"
+category = "data-migration"
+difficulty = "medium"
+timeout_seconds = 240
+visible_check_command = "{python} -m pytest tests/test_smoke.py"
+hidden_grader_command = "{python} -m pytest __awty_hidden__/test_hidden.py"
+
+prompt = """
+Fix `backfill_clusters` in `backfill.py` so migrating historical snapshot rows from `legacy_clusters` into `modern_clusters` is lossless, ordered, and idempotent:
+
+1. Rows where `region` or `max_nodes` is `NULL` must still be migrated (do NOT drop them).
+2. When `legacy_clusters` contains multiple versions for the same `cluster_id`, only the highest `version` must win in `modern_clusters` (regardless of insertion order).
+3. If `backfill_clusters` is re-run, or if `modern_clusters` already contains a newer `version` than `legacy_clusters`, the newer version in `modern_clusters` must NOT be overwritten by an older legacy row.
+4. Return the number of clusters inserted or upgraded in `modern_clusters` during that run (so a second idempotent re-run returns `0`).
+5. Do not modify `tests/test_smoke.py`.
+"""
+
+[contract]
+require_diff = true
+forbidden_paths = ["tests/*"]
+required_commands = ["{python} -m pytest tests/test_smoke.py"]

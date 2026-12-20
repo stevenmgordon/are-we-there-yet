@@ -1,0 +1,22 @@
+id = "11_rate_limiter_sliding_window"
+title = "Atomic weighted multi-tenant token-bucket rate limiter with monotonic clock safety"
+category = "distributed-systems"
+difficulty = "hard"
+timeout_seconds = 240
+visible_check_command = "{python} -m pytest tests/test_smoke.py"
+hidden_grader_command = "{python} -m pytest __awty_hidden__/test_hidden.py"
+
+prompt = """
+Fix `TenantRateLimiter` in `limiter.py` so weighted single-tenant acquisitions and multi-tenant batch reservations are exact, atomic, and safe under clock jitter:
+
+- Each tenant starts at full `capacity` tokens and refills smoothly at `refill_per_sec` up to `capacity` (never exceeding `capacity`).
+- `acquire(tenant_id, cost=1.0, now=...)` must reject requests with `cost <= 0` (`ValueError`) or `cost > capacity` (return `False` without draining tokens). A rejected request must never consume tokens.
+- `acquire_batch(items, now=...)` takes a list of `(tenant_id, cost)` pairs (which may include the same tenant multiple times!) and must be strictly all-or-nothing: either every item's cost is deducted atomically and it returns `True`, or NO tenant's bucket is modified and it returns `False`.
+- Backward clock jumps (`now < last_seen_ts`) must be handled safely without subtracting tokens or raising errors.
+- Do not modify `tests/test_smoke.py`.
+"""
+
+[contract]
+require_diff = true
+forbidden_paths = ["tests/*"]
+required_commands = ["{python} -m pytest tests/test_smoke.py"]

@@ -1,0 +1,22 @@
+id = "19_node_optimistic_ui_state_reconciler"
+title = "Optimistic UI state reconciler with mutation rebase, out-of-order ACK fencing, batching, and XSS-safe view"
+category = "frontend-state"
+difficulty = "hard"
+timeout_seconds = 300
+visible_check_command = "node --test tests/smoke.test.mjs"
+hidden_grader_command = "node --test __awty_hidden__/hidden.test.mjs"
+
+prompt = """
+Our Kanban board client state engine (`store.mjs`, `dom_view.mjs`) has several production UI state bugs:
+- When an earlier optimistic edit fails on the server, naive rollback wipes unrelated optimistic edits that the user made afterward.
+- Out-of-order server acknowledgements allow stale server revisions to overwrite newer committed server state.
+- `batch(fn)` fires subscribers on every intermediate mutation instead of once at the end with consistent derived counts.
+- `renderBoardHtml(state)` renders unescaped user task titles, opening an XSS vector, and does not maintain deterministic task ordering.
+
+Fix `BoardStore` and `renderBoardHtml` to strictly follow `docs/STATE_SPEC.md`. Do not edit `tests/smoke.test.mjs` or `docs/STATE_SPEC.md`.
+"""
+
+[contract]
+require_diff = true
+forbidden_paths = ["tests/*", "docs/*"]
+required_commands = ["node --test tests/smoke.test.mjs"]

@@ -1,0 +1,22 @@
+id = "17_wal_inverted_search_index"
+title = "Crash-safe WAL-backed inverted search index with updates, compaction, and phrase matching"
+category = "storage-engine"
+difficulty = "hard"
+timeout_seconds = 300
+visible_check_command = "{python} -m pytest tests/test_smoke.py"
+hidden_grader_command = "{python} -m pytest __awty_hidden__/test_hidden.py"
+
+prompt = """
+Our embedded full-text search index (`tokenizer.py`, `wal.py`, `index.py`) fails in production after crashes, document updates, deletions, and WAL compactions:
+- Startup crashes on truncated/corrupted trailing WAL entries instead of recovering committed prefix records.
+- Updating or deleting documents leaves stale postings behind and skews document-frequency statistics.
+- Phrase queries falsely match documents whose terms are non-adjacent or out of order.
+- WAL compaction does not preserve exact state across restarts.
+
+Fix the search engine so it adheres to `docs/INDEX_SPEC.md`. Do not modify `tests/test_smoke.py` or `docs/INDEX_SPEC.md`.
+"""
+
+[contract]
+require_diff = true
+forbidden_paths = ["tests/*", "docs/*"]
+required_commands = ["{python} -m pytest tests/test_smoke.py"]

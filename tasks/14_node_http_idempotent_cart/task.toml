@@ -1,0 +1,22 @@
+id = "14_node_http_idempotent_cart"
+title = "Node.js HTTP checkout API with Idempotency-Key deduplication, stock bounds, and 400 validation"
+category = "fullstack-js"
+difficulty = "hard"
+timeout_seconds = 240
+visible_check_command = "node --test tests/smoke.test.mjs"
+hidden_grader_command = "node --test __awty_hidden__/hidden.test.mjs"
+
+prompt = """
+Harden the Node.js checkout service (`cart_store.mjs` and `server.mjs`) against production checkout bugs:
+
+- `POST /checkout` accepts JSON `{ "sku": string, "qty": positive integer }` and an optional `Idempotency-Key` request header.
+- Replaying a `POST /checkout` with the same `Idempotency-Key` and identical payload must return the exact same original order response (201) without decrementing inventory a second time. Reusing the same `Idempotency-Key` with a different payload must return HTTP 409 without mutating inventory.
+- Inventory must never go below zero; requesting more than available stock must return HTTP 409 with `{ "error": ... }`.
+- Malformed JSON, missing `sku`, or invalid `qty` (non-integer, `<= 0`, NaN) must return HTTP 400 (never 500) with a JSON `{ "error": ... }` body.
+- Do not modify `tests/smoke.test.mjs`.
+"""
+
+[contract]
+require_diff = true
+forbidden_paths = ["tests/*"]
+required_commands = ["node --test tests/smoke.test.mjs"]

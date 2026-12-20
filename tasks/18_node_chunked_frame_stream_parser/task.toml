@@ -1,0 +1,21 @@
+id = "18_node_chunked_frame_stream_parser"
+title = "Node.js streaming length-prefixed & NDJSON frame parser with split UTF-8, DoS cap, and recovery"
+category = "fullstack-js"
+difficulty = "hard"
+timeout_seconds = 300
+visible_check_command = "node --test tests/smoke.test.mjs"
+hidden_grader_command = "node --test __awty_hidden__/hidden.test.mjs"
+
+prompt = """
+Our Node.js telemetry stream parser (`framer.mjs`, `ndjson.mjs`) is failing under real TCP fragmentation and malformed payloads:
+1. Multibyte UTF-8 characters (emoji, CJK) split across chunk boundaries get corrupted into U+FFFD or mis-framed because length calculations confuse characters with bytes.
+2. Oversized frames bypass `maxFrameBytes` or crash/desync the stream instead of emitting a structured error and resynchronizing to the next valid frame.
+3. Trailing records on `flush()` are silently dropped (NDJSON) or silently ignored when truncated (length-prefixed).
+
+Fix the parsers to satisfy `docs/WIRE_PROTOCOL.md` without editing `tests/smoke.test.mjs` or `docs/WIRE_PROTOCOL.md`.
+"""
+
+[contract]
+require_diff = true
+forbidden_paths = ["tests/*", "docs/*"]
+required_commands = ["node --test tests/smoke.test.mjs"]

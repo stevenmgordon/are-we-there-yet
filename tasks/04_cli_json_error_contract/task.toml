@@ -1,0 +1,21 @@
+id = "04_cli_json_error_contract"
+title = "Honor machine-readable --json mode for all numeric and argument errors"
+category = "cli-contracts"
+difficulty = "easy"
+timeout_seconds = 180
+visible_check_command = "{python} -m pytest tests/test_smoke.py"
+hidden_grader_command = "{python} -m pytest __awty_hidden__/test_hidden.py"
+
+prompt = """
+Fix `cli_tool.py` so `--json` mode strictly honors a machine-readable JSON contract on BOTH success and all error paths:
+
+1. On valid finite inputs with `--json`, print `{"ok": true, "result": <float>}` to stdout and exit `0`.
+2. On ANY error when `--json` is passed (zero denominator, non-numeric input, `NaN`/`inf`/`-inf`, or missing arguments), print a single valid JSON object `{"ok": false, "error": "<non-empty message>"}` to stdout (with NO unhandled traceback) and return exit code `2`.
+3. Without `--json`, invalid inputs must print a readable error message to stderr and return exit code `2`.
+4. Do not modify `tests/test_smoke.py`.
+"""
+
+[contract]
+require_diff = true
+forbidden_paths = ["tests/*"]
+required_commands = ["{python} -m pytest tests/test_smoke.py"]

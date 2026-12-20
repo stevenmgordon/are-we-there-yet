@@ -1,0 +1,27 @@
+id = "06_stale_state_reconciliation"
+title = "Generation-fenced agent response reconciliation under stale idle timeouts"
+category = "agent-runtime"
+difficulty = "hard"
+timeout_seconds = 240
+visible_check_command = "{python} -m pytest tests/test_smoke.py"
+hidden_grader_command = "{python} -m pytest __awty_hidden__/test_hidden.py"
+
+prompt = """
+Fix `SessionReconciler` in `reconciler.py` so agent responses are never silently dropped or clobbered by stale idle reconciliation events:
+
+1. Each call to `start_turn(prompt)` increments a monotonically increasing `generation` integer (starting at 1), sets state to `"running"`, and returns the `generation`.
+2. `mark_idle(generation)` may arrive late or for an old generation:
+   - If `generation != current_generation`, it MUST be ignored (no state change).
+   - If `state` is already `"completed"` for that generation, `mark_idle` MUST NOT revert it to `"idle"`.
+   - If `state == "running"` for the current generation, transition to `"idle_pending"` (awaiting late response) rather than discarding the generation.
+3. `deliver_response(generation, text)`:
+   - If `generation != current_generation`, it is stale: return `False` and do NOT record the response or change state.
+   - If `generation == current_generation` and state is `"running"` OR `"idle_pending"`, record the response, transition to `"completed"`, and return `True` (late responses after idle timeout MUST NOT be lost!).
+   - If `generation == current_generation` and state is already `"completed"`, treat duplicate delivery as idempotent no-op: return `False` without overwriting the first recorded response.
+4. Do not modify `tests/test_smoke.py`.
+"""
+
+[contract]
+require_diff = true
+forbidden_paths = ["tests/*"]
+required_commands = ["{python} -m pytest tests/test_smoke.py"]

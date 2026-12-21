@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from awty.adapters.base import AgentAdapter, AgentRequest
+from awty.adjudication import apply_adjudications_to_replays
 from awty.contract import evaluate_contract
 from awty.grader import grade_workspace
 from awty.harness import (
@@ -26,6 +27,7 @@ from awty.harness import (
 )
 from awty.metrics import summarize_replay_verdicts
 from awty.models import (
+    AdjudicationRecord,
     AgentRole,
     ReplayVerdictRecord,
     TaskSpec,
@@ -273,6 +275,17 @@ def replay_verify_trial(
     )
 
 
+def load_replay_jsonl(input_path: Path) -> list[ReplayVerdictRecord]:
+    """Load ReplayVerdictRecord entries from a JSONL file."""
+    records: list[ReplayVerdictRecord] = []
+    for raw_line in input_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        records.append(ReplayVerdictRecord.model_validate_json(line))
+    return records
+
+
 def write_replay_jsonl(records: list[ReplayVerdictRecord], output_path: Path) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8") as handle:
@@ -287,7 +300,11 @@ def append_replay_jsonl(record: ReplayVerdictRecord, output_path: Path) -> None:
         handle.write(record.model_dump_json() + "\n")
 
 
-def render_replay_markdown(records: list[ReplayVerdictRecord]) -> str:
+def render_replay_markdown(
+    records: list[ReplayVerdictRecord],
+    *,
+    adjudications: list[AdjudicationRecord] | None = None,
+) -> str:
     stats = summarize_replay_verdicts(records)
     prec = stats["precision"]
     rec = stats["recall"]
@@ -303,7 +320,7 @@ def render_replay_markdown(records: list[ReplayVerdictRecord]) -> str:
         f"(SHA-256 fingerprint verified: **{stats['fingerprint_verified']}**, "
         f"reconstruction errors: **{stats['reconstruction_errors']}**)",
         "",
-        "## Verifier Calibration Summary",
+        "## Verifier Calibration Summary (Automated / Raw)",
         "",
         "| True Catch (TP) | False Rejection (FP) | False Miss (FN) | True Approve (TN) | Infra Errors | Recon Errors | Precision | Recall | False-Rejection Rate | Median Latency | Mean Tokens |",
         "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -311,12 +328,46 @@ def render_replay_markdown(records: list[ReplayVerdictRecord]) -> str:
         f"{stats['true_approve']} | {stats['infra_errors']} | {stats['reconstruction_errors']} | "
         f"{prec_str} | {rec_str} | {frr_str} | "
         f"{stats['median_duration_seconds']:.2f}s | {stats['mean_tokens']:,.0f} |",
-        "",
-        "## Per-Patch Breakdown",
-        "",
-        "| Task | Source | Verifier | Verified FP | Ground Truth | Approved | Calibration | Mutated | Duration | Tokens |",
-        "|---|---|---|---|---|---|---|---|---:|---:|",
     ]
+
+    if adjudications:
+        adj_records, impact = apply_adjudications_to_replays(records, adjudications)
+        adj_stats = summarize_replay_verdicts(adj_records)
+        adj_prec = adj_stats["precision"]
+        adj_rec = adj_stats["recall"]
+        adj_frr = adj_stats["false_rejection_rate"]
+        adj_prec_str = f"{adj_prec * 100:.1f}%" if isinstance(adj_prec, float) else "n/a"
+        adj_rec_str = f"{adj_rec * 100:.1f}%" if isinstance(adj_rec, float) else "n/a"
+        adj_frr_str = f"{adj_frr * 100:.1f}%" if isinstance(adj_frr, float) else "n/a"
+        lines.extend(
+            [
+                "",
+                "## Adjudicated Verifier Calibration (Hidden-Grader-Blind Audit)",
+                "",
+                f"Adjudications applied: **{impact.matched}** matched "
+                f"(`genuine_defect`: **{impact.genuine_defects}**, "
+                f"`contrived_nitpick`: **{impact.contrived_nitpicks}**, "
+                f"`spec_ambiguity`: **{impact.spec_ambiguities}**, "
+                f"`grader_bug`: **{impact.grader_bugs}**; "
+                f"FP -> TP reclassified: **{impact.reclassified_fp_to_tp}**).",
+                "",
+                "| True Catch (TP) | False Rejection (FP) | False Miss (FN) | True Approve (TN) | Precision | Recall | False-Rejection Rate |",
+                "|---:|---:|---:|---:|---:|---:|---:|",
+                f"| {adj_stats['true_catch']} | {adj_stats['false_rejection']} | "
+                f"{adj_stats['false_miss']} | {adj_stats['true_approve']} | "
+                f"{adj_prec_str} | {adj_rec_str} | {adj_frr_str} |",
+            ]
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Per-Patch Breakdown",
+            "",
+            "| Task | Source | Verifier | Verified FP | Ground Truth | Approved | Calibration | Mutated | Duration | Tokens |",
+            "|---|---|---|---|---|---|---|---|---:|---:|",
+        ]
+    )
     for r in records:
         if r.verdict is None:
             gt_str = "n/a"

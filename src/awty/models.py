@@ -47,6 +47,17 @@ class VerifierCalibrationClass(StrEnum):
     TRUE_APPROVE = "true_approve"  # Patch passing, verifier approved
 
 
+class AdjudicationLabel(StrEnum):
+    """Post-hoc ground-truth adjudication for contested verifier decisions."""
+
+    GENUINE_DEFECT = (
+        "genuine_defect"  # Real spec defect missed by hidden tests (reclassifies FP -> TP)
+    )
+    CONTRIVED_NITPICK = "contrived_nitpick"  # Confirmed false rejection (stays FP)
+    SPEC_AMBIGUITY = "spec_ambiguity"  # Spec itself ambiguous (excluded from calibration)
+    GRADER_BUG = "grader_bug"  # Hidden grader defect (excluded from calibration)
+
+
 class OutcomeContract(BaseModel):
     """Deterministic preconditions that must hold before an attempt can pass verification."""
 
@@ -234,6 +245,26 @@ class ReplayVerdictRecord(BaseModel):
     error: str | None = None
     duration_seconds: float = 0.0
     usage: TokenUsage = Field(default_factory=TokenUsage)
+
+
+class AdjudicationRecord(BaseModel):
+    """Immutable audit record adjudicating a contested verifier decision (e.g. hidden-grader-blind bug)."""
+
+    adjudication_id: str
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    source_run_id: str
+    replay_id: str | None = None
+    task_id: str
+    trial_index: int = 0
+    attempt: int = 1
+    verifier_adapter: str | None = None
+    verifier_model: str | None = None
+    original_calibration: VerifierCalibrationClass
+    label: AdjudicationLabel
+    adjudicator: str = "human"
+    rationale: str
+    repro_command: str | None = None
+    grader_issue_filed: bool = False
 
 
 class ModeMetrics(BaseModel):

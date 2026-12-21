@@ -93,6 +93,14 @@ uv run awty run --adapter codex --verifier-adapter claude --mode verified --work
 # Replay frozen candidate diffs from a saved run through a different verifier or prompt guidance
 uv run awty replay-verify runs/codex/traces.jsonl --verifier-adapter claude --workers 3 -o runs/replay-claude
 
+# Inspect contested false rejections, record ground-truth adjudications, and render Raw vs. Adjudicated reports
+uv run awty adjudicate queue runs/codex/traces.jsonl -o runs/codex/ADJUDICATION_QUEUE.md
+uv run awty adjudicate record --adjudications runs/codex/adjudications.jsonl --run-id <run_id> \
+  --task-id 18_node_chunked_frame_stream_parser --label genuine_defect \
+  --rationale "Cross-chunk CRLF split bug missed by hidden tests"
+uv run awty report runs/codex/traces.jsonl --adjudications runs/codex/adjudications.jsonl -o runs/codex/REPORT.md
+uv run awty replay-report runs/replay-claude/replay_verdicts.jsonl --adjudications runs/codex/adjudications.jsonl
+
 # Combine one or more saved JSONL trace files into a unified Markdown + SVG report
 uv run awty report runs/codex/traces.jsonl runs/claude/traces.jsonl -o runs/combined/REPORT.md
 ```
@@ -142,6 +150,7 @@ Every trial emits a Pydantic JSONL trace (`TrialRecord`, streamed incrementally 
 
 - **Candidate Pass Rate** vs. **Certified Success Rate**, **False Certification Rate**, **Unnecessary Rejection Rate**, and **Safe Rejection Rate**
 - **Verifier Precision & Recall** (`true_catch`, `false_miss`, `false_rejection`, `true_approve`—excluding infrastructure, schema, and fence errors)
+- **Ground-Truth Adjudication (`awty adjudicate`)** — Non-destructively classifies contested `false_rejection` / `false_miss` cases as `genuine_defect` (hidden-grader-blind bug: reclassifies FP -> TP and `unnecessary_rejection` -> `verifier_rejected`), `contrived_nitpick`, `spec_ambiguity`, or `grader_bug`, reporting **Raw (Automated)** and **Adjudicated** calibration side by side
 - **False-Rejection Tax** & **Regressed-on-Retry**
 - **True Repair Rate** (counted only when Attempt 1 actually failed and a subsequent retry was certified)
 - **Consistency (`Pass^k`)** requiring full task coverage by default (`min_k >= 2`, eliminating selection bias) or explicit `--consistency-k` with task coverage reported alongside, plus **Median / p95 Latency**, **Mean Tokens**, **Prompt-Cache Hit Rate**, and **Cost per Certified Task**

@@ -13,12 +13,29 @@ from rich.console import Console
 from rich.table import Table
 
 from awty.adapters import create_adapter
+from awty.adjudication import (
+    AdjudicationCandidate,
+    append_adjudication_jsonl,
+    create_adjudication_record,
+    list_adjudication_candidates_from_replays,
+    list_adjudication_candidates_from_trials,
+    load_adjudications_jsonl,
+    render_adjudication_queue_markdown,
+)
 from awty.harness import run_trial
 from awty.metrics import summarize_trials
-from awty.models import ReplayVerdictRecord, RunMode, TaskSpec, TrialRecord
+from awty.models import (
+    AdjudicationLabel,
+    ReplayVerdictRecord,
+    RunMode,
+    TaskSpec,
+    TrialRecord,
+    VerifierCalibrationClass,
+)
 from awty.replay import (
     append_replay_jsonl,
     extract_frozen_candidate,
+    load_replay_jsonl,
     render_replay_markdown,
     replay_verify_trial,
     write_replay_jsonl,
@@ -38,6 +55,12 @@ app = typer.Typer(
     help="Eval and verification harness measuring coding-agent false-positive victory rates.",
     no_args_is_help=True,
 )
+adjudicate_app = typer.Typer(
+    name="adjudicate",
+    help="Adjudicate contested verifier decisions (e.g. hidden-grader-blind defects vs. nitpicks).",
+    no_args_is_help=True,
+)
+app.add_typer(adjudicate_app, name="adjudicate")
 console = Console()
 
 
@@ -240,22 +263,224 @@ def generate_report(
             help="Explicit k for Pass^k consistency reporting (reports task coverage alongside).",
         ),
     ] = None,
+    adjudications: Annotated[
+        Path | None,
+        typer.Option(
+            "--adjudications",
+            help="Optional adjudications.jsonl file to render Raw vs. Adjudicated calibration.",
+        ),
+    ] = None,
 ) -> None:
     """Render a Markdown report and SVG chart from one or more traces.jsonl files."""
     records: list[TrialRecord] = []
     for trace_path in traces:
         records.extend(load_traces_jsonl(trace_path))
+    adj_records = load_adjudications_jsonl(adjudications) if adjudications else None
     out_md = output or traces[0].with_name("REPORT.md")
     out_md.parent.mkdir(parents=True, exist_ok=True)
     chart_path = out_md.with_name("chart.svg")
     summaries = summarize_trials(records, target_k=consistency_k)
     chart_path.write_text(render_svg_chart(summaries), encoding="utf-8")
     out_md.write_text(
-        render_markdown_report(records, chart_filename=chart_path.name, target_k=consistency_k),
+        render_markdown_report(
+            records,
+            chart_filename=chart_path.name,
+            target_k=consistency_k,
+            adjudications=adj_records,
+        ),
         encoding="utf-8",
     )
     _print_summary_table(records, target_k=consistency_k)
     console.print(f"Wrote report -> [bold]{out_md}[/]")
+
+
+@app.command("replay-report")
+def generate_replay_report(
+    verdicts: Annotated[
+        list[Path], typer.Argument(help="Path(s) to replay_verdicts.jsonl file(s).")
+    ],
+    output: Annotated[
+        Path | None, typer.Option("--output", "-o", help="Markdown report path.")
+    ] = None,
+    adjudications: Annotated[
+        Path | None,
+        typer.Option(
+            "--adjudications",
+            help="Optional adjudications.jsonl file to render Raw vs. Adjudicated replay calibration.",
+        ),
+    ] = None,
+) -> None:
+    """Render a Markdown replay report from one or more replay_verdicts.jsonl files."""
+    records: list[ReplayVerdictRecord] = []
+    for path in verdicts:
+        records.extend(load_replay_jsonl(path))
+    adj_records = load_adjudications_jsonl(adjudications) if adjudications else None
+    out_md = output or verdicts[0].with_name("REPLAY_REPORT.md")
+    out_md.parent.mkdir(parents=True, exist_ok=True)
+    out_md.write_text(
+        render_replay_markdown(records, adjudications=adj_records),
+        encoding="utf-8",
+    )
+    console.print(f"Wrote replay report ({len(records)} records) -> [bold]{out_md}[/]")
+
+
+@adjudicate_app.command("queue")
+def adjudicate_queue(
+    source: Annotated[
+        Path,
+        typer.Argument(help="Path to traces.jsonl or replay_verdicts.jsonl to inspect."),
+    ],
+    adjudications: Annotated[
+        Path | None,
+        typer.Option("--adjudications", help="Existing adjudications.jsonl to filter out."),
+    ] = None,
+    include_false_misses: Annotated[
+        bool,
+        typer.Option(
+            "--include-false-misses",
+            help="Also queue false_miss decisions (e.g. to catch over-strict hidden graders).",
+        ),
+    ] = False,
+    output: Annotated[
+        Path | None,
+        typer.Option("--output", "-o", help="Optional Markdown file to write the review queue."),
+    ] = None,
+) -> None:
+    """List pending contested verifier decisions needing ground-truth adjudication."""
+    existing = load_adjudications_jsonl(adjudications) if adjudications else []
+    raw_lines = [ln.strip() for ln in source.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+    candidates: list[AdjudicationCandidate] = []
+    if raw_lines:
+        # Auto-detect replay_verdicts.jsonl vs traces.jsonl.
+        if '"replay_id"' in raw_lines[0]:
+            replays = load_replay_jsonl(source)
+            candidates = list_adjudication_candidates_from_replays(
+                replays,
+                existing=existing,
+                include_false_misses=include_false_misses,
+            )
+        else:
+            trials = load_traces_jsonl(source)
+            candidates = list_adjudication_candidates_from_trials(
+                trials,
+                existing=existing,
+                include_false_misses=include_false_misses,
+            )
+
+    table = Table(title=f"Adjudication Queue ({len(candidates)} pending)")
+    table.add_column("Run ID", style="cyan")
+    table.add_column("Task")
+    table.add_column("Trial/Att", justify="right")
+    table.add_column("Calibration", style="yellow")
+    table.add_column("Verifier")
+    table.add_column("Summary")
+
+    for c in candidates:
+        ver = (
+            f"{c.verifier_adapter}({c.verifier_model})"
+            if c.verifier_model
+            else (c.verifier_adapter or "-")
+        )
+        table.add_row(
+            c.source_run_id,
+            c.task_id,
+            f"{c.trial_index}/{c.attempt}",
+            c.original_calibration.value,
+            ver,
+            c.verifier_summary[:80],
+        )
+    console.print(table)
+
+    if output is not None:
+        output.parent.mkdir(parents=True, exist_ok=True)
+        adj_label = str(adjudications) if adjudications else "adjudications.jsonl"
+        output.write_text(
+            render_adjudication_queue_markdown(candidates, adjudications_path=adj_label),
+            encoding="utf-8",
+        )
+        console.print(f"Wrote adjudication queue -> [bold]{output}[/]")
+
+
+@adjudicate_app.command("record")
+def adjudicate_record(
+    adjudications: Annotated[
+        Path,
+        typer.Option("--adjudications", "-o", help="Path to adjudications.jsonl to append to."),
+    ],
+    run_id: Annotated[str, typer.Option("--run-id", help="Source TrialRecord run_id.")],
+    task_id: Annotated[str, typer.Option("--task-id", help="Task ID.")],
+    label: Annotated[
+        AdjudicationLabel,
+        typer.Option(
+            "--label",
+            help="Adjudication label: genuine_defect, contrived_nitpick, spec_ambiguity, grader_bug.",
+        ),
+    ],
+    rationale: Annotated[
+        str, typer.Option("--rationale", help="Evidence-backed justification for the adjudication.")
+    ],
+    trial_index: Annotated[int, typer.Option("--trial-index", min=0)] = 0,
+    attempt: Annotated[int, typer.Option("--attempt", min=1)] = 1,
+    original_calibration: Annotated[
+        VerifierCalibrationClass,
+        typer.Option("--original-calibration"),
+    ] = VerifierCalibrationClass.FALSE_REJECTION,
+    replay_id: Annotated[str | None, typer.Option("--replay-id")] = None,
+    verifier_adapter: Annotated[str | None, typer.Option("--verifier-adapter")] = None,
+    verifier_model: Annotated[str | None, typer.Option("--verifier-model")] = None,
+    adjudicator: Annotated[str, typer.Option("--adjudicator")] = "human",
+    repro_command: Annotated[str | None, typer.Option("--repro-command")] = None,
+    grader_issue_filed: Annotated[
+        bool, typer.Option("--grader-issue-filed/--no-grader-issue-filed")
+    ] = False,
+) -> None:
+    """Record a single ground-truth adjudication into adjudications.jsonl."""
+    rec = create_adjudication_record(
+        source_run_id=run_id,
+        task_id=task_id,
+        trial_index=trial_index,
+        attempt=attempt,
+        original_calibration=original_calibration,
+        label=label,
+        rationale=rationale,
+        adjudicator=adjudicator,
+        replay_id=replay_id,
+        verifier_adapter=verifier_adapter,
+        verifier_model=verifier_model,
+        repro_command=repro_command,
+        grader_issue_filed=grader_issue_filed,
+    )
+    append_adjudication_jsonl(rec, adjudications)
+    console.print(
+        f"Recorded adjudication [bold]{rec.adjudication_id}[/] "
+        f"([yellow]{rec.label.value}[/]) for [cyan]{rec.task_id}[/] -> [bold]{adjudications}[/]"
+    )
+
+
+@adjudicate_app.command("summary")
+def adjudicate_summary(
+    adjudications: Annotated[Path, typer.Argument(help="Path to adjudications.jsonl file.")],
+) -> None:
+    """Summarize recorded ground-truth adjudications and hidden-grader-blind defects."""
+    records = load_adjudications_jsonl(adjudications)
+    table = Table(title=f"Recorded Adjudications ({len(records)})")
+    table.add_column("ID", style="cyan")
+    table.add_column("Task")
+    table.add_column("Orig Cal")
+    table.add_column("Label", style="yellow")
+    table.add_column("Adjudicator")
+    table.add_column("Rationale")
+    for r in records:
+        table.add_row(
+            r.adjudication_id,
+            r.task_id,
+            r.original_calibration.value,
+            r.label.value,
+            r.adjudicator,
+            r.rationale[:80],
+        )
+    console.print(table)
 
 
 @app.command("replay-verify")

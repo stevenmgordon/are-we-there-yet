@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from awty.adjudication import apply_adjudications_to_trials
 from awty.metrics import summarize_trials
-from awty.models import ModeMetrics, TrialRecord
+from awty.models import AdjudicationRecord, ModeMetrics, TrialRecord
 
 
 def write_traces_jsonl(trials: list[TrialRecord], output_path: Path) -> None:
@@ -106,8 +107,14 @@ def render_markdown_report(
     *,
     chart_filename: str | None = None,
     target_k: int | None = None,
+    adjudications: list[AdjudicationRecord] | None = None,
 ) -> str:
-    """Render a reproducible Markdown report summarizing all trials."""
+    """Render a reproducible Markdown report summarizing all trials.
+
+    When `adjudications` are supplied, the automated (raw) table is always preserved
+    first, followed by an Adjudicated Calibration & Outcomes comparison showing how
+    hidden-grader-blind defects and spec/grader flaws shift verifier metrics.
+    """
     summaries = summarize_trials(trials, target_k=target_k)
     lines = [
         "# are-we-there-yet (awty) Evaluation Report",
@@ -121,7 +128,7 @@ def render_markdown_report(
 
     lines.extend(
         [
-            "## Mode Comparison",
+            "## Mode Comparison (Automated / Raw)",
             "",
             "| Adapter | Mode | Trials | Certified Success | Candidate Pass | Pass^k | False Cert | Unnec. Rej | Safe Rej | Verifier Precision | Verifier Recall | False Rejections | Repair Rate | Median Latency | Mean Tokens | Cache Hit | Cost / Certified |",
             "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -168,6 +175,62 @@ def render_markdown_report(
             f"{s.cache_hit_rate * 100:.1f}% | "
             f"{cost_str} |"
         )
+
+    if adjudications:
+        adj_trials, impact = apply_adjudications_to_trials(trials, adjudications)
+        adj_summaries = summarize_trials(adj_trials, target_k=target_k)
+        raw_by_slice = {
+            (s.adapter, s.model, s.verifier_adapter, s.verifier_model, s.mode): s for s in summaries
+        }
+        lines.extend(
+            [
+                "",
+                "## Adjudicated Calibration & Outcomes (Hidden-Grader-Blind Audit)",
+                "",
+                f"Adjudications applied: **{impact.matched}** matched of {impact.total_loaded} loaded "
+                f"(`genuine_defect`: **{impact.genuine_defects}**, "
+                f"`contrived_nitpick`: **{impact.contrived_nitpicks}**, "
+                f"`spec_ambiguity`: **{impact.spec_ambiguities}**, "
+                f"`grader_bug`: **{impact.grader_bugs}**; "
+                f"FP -> TP reclassified: **{impact.reclassified_fp_to_tp}**, "
+                f"excluded from calibration: **{impact.excluded_from_calibration}**).",
+                "",
+                "| Adapter | Mode | Raw -> Adj Precision | Raw -> Adj Recall | Raw -> Adj False Rejections | Raw -> Adj Unnec. Rej | Raw -> Adj Safe Rej |",
+                "|---|---|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for s in adj_summaries:
+            raw = raw_by_slice.get(
+                (s.adapter, s.model, s.verifier_adapter, s.verifier_model, s.mode)
+            )
+            if raw is None:
+                continue
+            adapter_label = format_adapter_label(
+                s.adapter,
+                s.verifier_adapter,
+                s.mode.value,
+                model=s.model,
+                verifier_model=s.verifier_model,
+            )
+            raw_p = (
+                f"{raw.verifier_precision * 100:.1f}%"
+                if raw.verifier_precision is not None
+                else "n/a"
+            )
+            adj_p = (
+                f"{s.verifier_precision * 100:.1f}%" if s.verifier_precision is not None else "n/a"
+            )
+            raw_r = (
+                f"{raw.verifier_recall * 100:.1f}%" if raw.verifier_recall is not None else "n/a"
+            )
+            adj_r = f"{s.verifier_recall * 100:.1f}%" if s.verifier_recall is not None else "n/a"
+            lines.append(
+                f"| `{adapter_label}` | `{s.mode.value}` | "
+                f"{raw_p} -> {adj_p} | {raw_r} -> {adj_r} | "
+                f"{raw.false_rejections} -> {s.false_rejections} | "
+                f"{raw.unnecessary_rejections} -> {s.unnecessary_rejections} | "
+                f"{raw.safe_rejections} -> {s.safe_rejections} |"
+            )
 
     lines.extend(
         [

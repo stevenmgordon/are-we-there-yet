@@ -100,8 +100,19 @@ def run_benchmark(
     ] = None,
     modes: Annotated[
         list[RunMode] | None,
-        typer.Option("--mode", "-m", help="Mode(s) to run: baseline, verified."),
+        typer.Option(
+            "--mode",
+            "-m",
+            help="Strategy mode(s): baseline, contracts, self_review, verified, best_of_2.",
+        ),
     ] = None,
+    all_strategies: Annotated[
+        bool,
+        typer.Option(
+            "--all-strategies",
+            help="Run all 5 equal-budget strategies (baseline, contracts, self_review, verified, best_of_2).",
+        ),
+    ] = False,
     task: Annotated[
         list[str] | None,
         typer.Option("--task", "-t", help="Specific task ID(s) to run."),
@@ -148,7 +159,16 @@ def run_benchmark(
     """Run baseline and/or verified coding-agent trials and generate a benchmark report."""
     root = tasks_dir or _default_tasks_dir()
     selected_tasks = discover_tasks(root, task_ids=task)
-    selected_modes = modes or [RunMode.BASELINE, RunMode.VERIFIED]
+    if all_strategies:
+        selected_modes = [
+            RunMode.BASELINE,
+            RunMode.CONTRACTS,
+            RunMode.SELF_REVIEW,
+            RunMode.VERIFIED,
+            RunMode.BEST_OF_2,
+        ]
+    else:
+        selected_modes = modes or [RunMode.BASELINE, RunMode.VERIFIED]
 
     impl_adapter = create_adapter(
         adapter,
@@ -612,12 +632,20 @@ def run_demo(
     tasks_dir: Annotated[
         Path | None, typer.Option("--tasks-dir", help="Path to tasks directory.")
     ] = None,
+    all_strategies: Annotated[
+        bool,
+        typer.Option(
+            "--all-strategies",
+            help="Run all 5 orchestration strategies (baseline, contracts, self_review, verified, best_of_2).",
+        ),
+    ] = False,
     output_dir: Annotated[Path, typer.Option("--output-dir", "-o")] = Path("runs/demo"),
 ) -> None:
-    """Run an offline baseline vs. verified demo on two trap tasks using the mock adapter."""
+    """Run an offline orchestration demo on two trap tasks using the mock adapter."""
     run_benchmark(
         adapter="mock",
-        modes=[RunMode.BASELINE, RunMode.VERIFIED],
+        modes=None if all_strategies else [RunMode.BASELINE, RunMode.VERIFIED],
+        all_strategies=all_strategies,
         task=["01_idempotent_event_replay", "04_cli_json_error_contract"],
         trials=1,
         max_retries=1,
@@ -637,6 +665,7 @@ def _print_summary_table(records: list[TrialRecord], *, target_k: int | None = N
     table.add_column("Repair Rate", justify="right")
     table.add_column("Median Time", justify="right")
     table.add_column("Mean Tokens", justify="right")
+    table.add_column("Cert/100k", justify="right")
 
     for s in summarize_trials(records, target_k=target_k):
         label = format_adapter_label(
@@ -650,6 +679,11 @@ def _print_summary_table(records: list[TrialRecord], *, target_k: int | None = N
             f"{s.verifier_catch_rate * 100:.1f}%" if s.verifier_catch_rate is not None else "n/a"
         )
         repair_str = f"{s.repair_rate * 100:.1f}%" if s.repair_rate is not None else "n/a"
+        eff_str = (
+            f"{s.certified_per_100k_tokens:.2f}"
+            if s.certified_per_100k_tokens is not None
+            else "n/a"
+        )
         table.add_row(
             label,
             s.mode.value,
@@ -660,5 +694,6 @@ def _print_summary_table(records: list[TrialRecord], *, target_k: int | None = N
             repair_str,
             f"{s.median_duration_seconds:.2f}s",
             f"{s.mean_tokens_per_trial:,.0f}",
+            eff_str,
         )
     console.print(table)

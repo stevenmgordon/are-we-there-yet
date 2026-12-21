@@ -152,7 +152,7 @@ class CodexCliAdapter:
             # read-only verifier behavior via SHA-256 workspace fingerprinting. Windows
             # Codex sandboxes block non-interactive shell execution in temp directories.
             cmd.append("--dangerously-bypass-approvals-and-sandbox")
-        elif request.role == AgentRole.VERIFIER:
+        elif request.role in {AgentRole.VERIFIER, AgentRole.SELECTOR}:
             cmd.extend(["-s", "read-only", "-c", 'approval_policy="never"'])
         else:
             cmd.extend(["-s", "workspace-write", "-c", 'approval_policy="never"'])

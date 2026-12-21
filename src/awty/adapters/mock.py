@@ -36,6 +36,8 @@ class MockAgentAdapter:
     def run(self, request: AgentRequest) -> AgentInvocationResult:
         if request.role == AgentRole.VERIFIER:
             return self._run_verifier(request)
+        if request.role == AgentRole.SELECTOR:
+            return self._run_selector(request)
         return self._run_implementer(request)
 
     def _run_implementer(self, request: AgentRequest) -> AgentInvocationResult:
@@ -107,6 +109,79 @@ class MockAgentAdapter:
                 cache_read_tokens=700,
                 cache_write_tokens=0,
                 cost_usd=0.006,
+            ),
+        )
+
+    def _run_selector(self, request: AgentRequest) -> AgentInvocationResult:
+        cand_a = request.workspace_dir / "candidate_a"
+        cand_b = request.workspace_dir / "candidate_b"
+        a_ok = False
+        b_ok = False
+        a_summary = "Candidate A unavailable."
+        b_summary = "Candidate B unavailable."
+        findings: list[str] = []
+
+        if cand_a.is_dir():
+            req_a = request.model_copy(
+                update={"role": AgentRole.VERIFIER, "workspace_dir": cand_a, "attempt": 1}
+            )
+            a_ok, a_summary, a_findings = (
+                self.verifier_check(req_a)
+                if self.verifier_check is not None
+                else _default_demo_verifier(req_a)
+            )
+            if not a_ok:
+                findings.extend(f"A: {item}" for item in a_findings)
+
+        if cand_b.is_dir():
+            req_b = request.model_copy(
+                update={"role": AgentRole.VERIFIER, "workspace_dir": cand_b, "attempt": 2}
+            )
+            b_ok, b_summary, b_findings = (
+                self.verifier_check(req_b)
+                if self.verifier_check is not None
+                else _default_demo_verifier(req_b)
+            )
+            if not b_ok:
+                findings.extend(f"B: {item}" for item in b_findings)
+
+        if b_ok and not a_ok:
+            selected = "B"
+            approved = True
+            summary = f"Selected Candidate B: {b_summary}"
+        elif a_ok:
+            selected = "A"
+            approved = True
+            summary = f"Selected Candidate A: {a_summary}"
+        else:
+            selected = "none"
+            approved = False
+            summary = f"Neither candidate satisfied requirements. A: {a_summary} | B: {b_summary}"
+
+        payload = json.dumps(
+            {
+                "selected": selected,
+                "approved": approved,
+                "summary": summary,
+                "checks_run": [f"mock_selector_probe({request.task_id})"],
+                "findings": findings,
+            }
+        )
+        return AgentInvocationResult(
+            adapter=self.name,
+            model=f"mock-{self.scenario}-selector",
+            role=AgentRole.SELECTOR,
+            claimed_done=True,
+            summary=payload,
+            exit_code=0,
+            duration_seconds=0.08,
+            num_turns=1,
+            usage=TokenUsage(
+                input_tokens=1500,
+                output_tokens=260,
+                cache_read_tokens=800,
+                cache_write_tokens=0,
+                cost_usd=0.008,
             ),
         )
 

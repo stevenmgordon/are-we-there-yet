@@ -34,7 +34,7 @@ def format_adapter_label(
 ) -> str:
     """Format an adapter/model label distinguishing cross-model and cross-tier verification."""
     impl_label = f"{adapter}({model})" if model else adapter
-    if mode_value == "verified":
+    if mode_value in {"verified", "best_of_2"}:
         eff_ver_adapter = verifier_adapter or adapter
         eff_ver_model = verifier_model or model
         if eff_ver_adapter != adapter or eff_ver_model != model:
@@ -130,14 +130,24 @@ def render_markdown_report(
         [
             "## Mode Comparison (Automated / Raw)",
             "",
-            "| Adapter | Mode | Trials | Certified Success | Candidate Pass | Pass^k | False Cert | Unnec. Rej | Safe Rej | Verifier Precision | Verifier Recall | False Rejections | Repair Rate | Median Latency | Mean Tokens | Cache Hit | Cost / Certified |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Adapter | Mode | Trials | Certified Success | 95% CI (Wilson) | Candidate Pass | Pass^k | False Cert | Unnec. Rej | Safe Rej | Verifier Precision | Verifier Recall | False Rejections | Repair Rate | Median Latency | Mean Tokens | Cert / 100k Tok | Cost / Certified |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
 
     for s in summaries:
         cost_str = (
             f"${s.cost_per_certified_usd:.4f}" if s.cost_per_certified_usd is not None else "n/a"
+        )
+        ci_str = (
+            f"[{s.certified_pass_ci_95[0] * 100:.1f}%, {s.certified_pass_ci_95[1] * 100:.1f}%]"
+            if s.certified_pass_ci_95 is not None
+            else "n/a"
+        )
+        tok_eff_str = (
+            f"{s.certified_per_100k_tokens:.2f}"
+            if s.certified_per_100k_tokens is not None
+            else "n/a"
         )
         prec_str = (
             f"{s.verifier_precision * 100:.1f}%" if s.verifier_precision is not None else "n/a"
@@ -163,6 +173,7 @@ def render_markdown_report(
         lines.append(
             f"| `{adapter_label}` | `{s.mode.value}` | {s.trials} | "
             f"{s.certified_pass_rate * 100:.1f}% ({s.certified_passed}/{s.trials}) | "
+            f"{ci_str} | "
             f"{s.candidate_pass_rate * 100:.1f}% ({s.candidate_passed}/{s.trials}) | "
             f"{pass_k_str} | "
             f"{s.false_positive_rate * 100:.1f}% ({s.false_positives}) | "
@@ -172,7 +183,7 @@ def render_markdown_report(
             f"{repair_str} | "
             f"{s.median_duration_seconds:.2f}s | "
             f"{s.mean_tokens_per_trial:,.0f} | "
-            f"{s.cache_hit_rate * 100:.1f}% | "
+            f"{tok_eff_str} | "
             f"{cost_str} |"
         )
 

@@ -28,6 +28,25 @@ def _percentile(values: list[float], pct: float) -> float:
     return round(ordered[lower] * (1.0 - weight) + ordered[upper] * weight, 3)
 
 
+def _wilson_ci(
+    successes: int,
+    n: int,
+    *,
+    z: float = 1.959963984540054,
+) -> tuple[float, float] | None:
+    """Compute the Wilson score 95% binomial confidence interval (low, high) in [0, 1]."""
+    if n <= 0:
+        return None
+    p = successes / n
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = (p + z2 / (2.0 * n)) / denom
+    margin = (z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)) / denom
+    low = max(0.0, round(center - margin, 4))
+    high = min(1.0, round(center + margin, 4))
+    return (low, high)
+
+
 def summarize_trials(
     trials: list[TrialRecord],
     *,
@@ -53,7 +72,7 @@ def summarize_trials(
     for trial in trials:
         ver_name: str | None = None
         ver_model: str | None = None
-        if trial.mode == RunMode.VERIFIED:
+        if trial.mode in {RunMode.VERIFIED, RunMode.BEST_OF_2}:
             ver_name = trial.verifier_adapter or trial.adapter
             ver_model = trial.verifier_model or trial.model
         grouped[(trial.adapter, trial.model, ver_name, ver_model, trial.mode)].append(trial)
@@ -173,6 +192,10 @@ def summarize_trials(
             if certified_passed > 0 and total_cost > 0.0
             else None
         )
+        certified_per_100k_tokens = (
+            round(certified_passed / (total_tokens / 100_000.0), 4) if total_tokens > 0 else None
+        )
+        certified_per_usd = round(certified_passed / total_cost, 4) if total_cost > 0.0 else None
 
         breakdown = Counter(t.failure_class.value for t in group)
 
@@ -191,8 +214,10 @@ def summarize_trials(
                 pass_rate=certified_rate,
                 candidate_passed=candidate_passed,
                 candidate_pass_rate=candidate_rate,
+                candidate_pass_ci_95=_wilson_ci(candidate_passed, n),
                 certified_passed=certified_passed,
                 certified_pass_rate=certified_rate,
+                certified_pass_ci_95=_wilson_ci(certified_passed, n),
                 pass_all_k_rate=pass_all_k_rate,
                 consistency_k=consistency_k,
                 pass_all_k_tasks_covered=covered_tasks,
@@ -224,6 +249,8 @@ def summarize_trials(
                 total_cost_usd=total_cost,
                 cost_per_solved_usd=cost_per_certified,
                 cost_per_certified_usd=cost_per_certified,
+                certified_per_100k_tokens=certified_per_100k_tokens,
+                certified_per_usd=certified_per_usd,
                 failure_breakdown=dict(sorted(breakdown.items())),
             )
         )

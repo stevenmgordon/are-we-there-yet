@@ -10,10 +10,13 @@ from pydantic import BaseModel, Field, computed_field
 
 
 class RunMode(StrEnum):
-    """Execution mode under evaluation."""
+    """Orchestration strategy under evaluation."""
 
     BASELINE = "baseline"
+    CONTRACTS = "contracts"
+    SELF_REVIEW = "self_review"
     VERIFIED = "verified"
+    BEST_OF_2 = "best_of_2"
 
 
 class AgentRole(StrEnum):
@@ -21,6 +24,7 @@ class AgentRole(StrEnum):
 
     IMPLEMENTER = "implementer"
     VERIFIER = "verifier"
+    SELECTOR = "selector"
 
 
 class FailureClass(StrEnum):
@@ -224,6 +228,9 @@ class TrialRecord(BaseModel):
     final_diff: str = ""
     template_fingerprint: dict[str, str] | None = None
     final_fingerprint: dict[str, str] | None = None
+    selected_candidate: str | None = None
+    token_budget_limit: int | None = None
+    budget_exceeded: bool = False
 
 
 class ReplayVerdictRecord(BaseModel):
@@ -280,8 +287,10 @@ class ModeMetrics(BaseModel):
     pass_rate: float
     candidate_passed: int = 0
     candidate_pass_rate: float = 0.0
+    candidate_pass_ci_95: tuple[float, float] | None = None
     certified_passed: int = 0
     certified_pass_rate: float = 0.0
+    certified_pass_ci_95: tuple[float, float] | None = None
     pass_all_k_rate: float | None = None
     consistency_k: int | None = None
     pass_all_k_tasks_covered: int = 0
@@ -313,4 +322,6 @@ class ModeMetrics(BaseModel):
     total_cost_usd: float
     cost_per_solved_usd: float | None = None
     cost_per_certified_usd: float | None = None
+    certified_per_100k_tokens: float | None = None
+    certified_per_usd: float | None = None
     failure_breakdown: dict[str, int] = Field(default_factory=dict)

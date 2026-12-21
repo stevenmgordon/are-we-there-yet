@@ -10,16 +10,15 @@ An open-source harness for **evaluating coding-agent orchestration strategies**â
 
 Most coding-agent evaluations reward catching mistakes, but ignore the opposite failure mode: **how much latency, token cost, and rework an independent verifier wastes by rejecting valid patches**.
 
-`awty` evaluates orchestration strategies on isolated multi-file tasks with out-of-workspace hidden graders:
+`awty` evaluates **five orchestration strategies** on isolated multi-file tasks with out-of-workspace hidden graders under equal token budgets (`--max-trial-tokens`):
 
 1. **`baseline`**: Single implementer run; the agent self-reports completion.
-2. **`verified`**:
-   - **Outcome Contract Gate**: Deterministic checks on the git diff against `baseline_sha` (tracks edits even if an agent commits, enforces forbidden paths and required local commands).
-   - **Execution-Backed Independent Verifier with Rollback Integrity Check**: Fresh-context verifier that runs read-only repro probes against the candidate diff without seeing the implementer's narrative (fail-closed JSON schema verdict). A SHA-256 workspace & `HEAD` snapshot detects and **rolls back** any accidental verifier writes before grading.
-   - **Bounded Repair Loop & Circuit Breaker**: Structured findings fed back into at most `k` repair attempts, bounded by `--max-trial-tokens` and deadlock-free process-tree timeouts.
-3. **Post-Hoc Shadow Grading & Controlled Verifier Replay**:
-   - In `verified` mode, `awty` grades a separate copy of each attempt *before* the verifier decides (never exposed to either agent) to compute **Verifier Precision**, **Verifier Recall**, **False-Rejection Tax**, and **Regressed-on-Retry**.
-   - `awty replay-verify` replays saved candidate diffs from any `traces.jsonl` through different verifier models or prompt calibrations, isolating verifier quality from implementer sampling variance.
+2. **`contracts`**: Implementer + **Outcome Contract Gate** (deterministic checks on the git diff against `baseline_sha`, forbidden paths, and required local commands) with bounded retriesâ€”no LLM verifier tokens spent.
+3. **`self_review`**: Implementer + same-model read-only self-review (includes the implementer's own previous summary to directly measure self-review confirmation bias vs. independent verification) + bounded retries.
+4. **`verified`**: Implementer + **Outcome Contract Gate** + fresh-context read-only **Independent Verifier** (without the implementer's narrative, optional cross-model/cross-tier verifier) with SHA-256 workspace & `HEAD` rollback + bounded retries.
+5. **`best_of_2`**: Two independent implementations in isolated workspaces from scratch + read-only **Selector** comparing both diffs side-by-side (`candidate_a/` vs. `candidate_b/`).
+
+Every verification-bearing strategy runs **Post-Hoc Shadow Grading** before the verifier/selector decides (never exposed to either agent) to compute **Verifier Precision**, **Verifier Recall**, **False-Rejection Tax**, **Wilson 95% CIs**, and **Certified Success per 100k Tokens / Dollar**, alongside lossless SHA-256-verified replay (`awty replay-verify`) and ground-truth adjudication (`awty adjudicate`).
 
 ```text
            +------------------+
@@ -70,16 +69,23 @@ uv run pytest -v
 ### Run the Offline Demo (Zero API Cost)
 
 ```bash
+# Baseline vs. Verified demo
 uv run awty demo
+
+# Full 5-strategy equal-budget orchestration demo (baseline, contracts, self_review, verified, best_of_2)
+uv run awty demo --all-strategies -o runs/demo-5way
 ```
 
-This runs `baseline` vs. `verified` using the deterministic mock adapter across two tasks and writes `runs/demo/traces.jsonl`, `runs/demo/chart.svg`, and `runs/demo/REPORT.md`.
+This runs deterministic offline mock trials across two trap tasks and writes `traces.jsonl`, `chart.svg`, and `REPORT.md`.
 
-### Run Live Benchmarks & Frozen-Patch Verifier Replay
+### Run Live Benchmarks, Equal-Budget Studies & Frozen-Patch Replay
 
 ```bash
 # List all 20 evaluation tasks
 uv run awty list
+
+# Run all 5 orchestration strategies under a shared per-trial token cap
+uv run awty run --adapter codex --all-strategies --max-trial-tokens 400000 --trials 3 --workers 4 -o runs/codex-5way
 
 # Benchmark Codex CLI in parallel with isolated CODEX_HOME (default)
 uv run awty run --adapter codex --mode baseline --mode verified --max-retries 1 --workers 4 -o runs/codex

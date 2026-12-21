@@ -124,7 +124,7 @@ class ClaudeCodeAdapter:
         if self.max_budget_usd is not None:
             cmd.extend(["--max-budget-usd", str(self.max_budget_usd)])
 
-        if request.role == AgentRole.VERIFIER:
+        if request.role in {AgentRole.VERIFIER, AgentRole.SELECTOR}:
             cmd.extend(["--permission-mode", "plan"])
         else:
             cmd.extend(["--permission-mode", "bypassPermissions"])

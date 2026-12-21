@@ -1,26 +1,24 @@
-# are-we-there-yet Roadmap & Session Handoff
+# are-we-there-yet (`awty`) Roadmap
 
-## Current State (v0.4 — 20-Task Suite, Study v2 `k=3` + Cross-Model + Cross-Tier Complete)
+## Current State (v0.5 — Hardened Measurement & Frozen-Patch Verifier Replay)
 
 - **Core harness (`src/awty/`):**
-  - Strict Pydantic v2 schemas (`models.py`), isolated Git workspaces diffing against `baseline_sha` even if agents commit (`workspace.py`), deterministic Outcome Contract gate (`contract.py`), out-of-workspace tamper-proof hidden grading (`grader.py`).
-  - **Execution-backed Independent Verifier with SHA-256 Effect Fencing:** Cryptographically detects read-only verifier workspace mutations (`verifier_mutated_workspace`), excludes verifier infra/rate-limit crashes from calibration metrics and retry loops.
-  - **Post-Hoc Shadow Grading (Verifier Calibration):** Measures `true_catch`, `false_miss`, `false_rejection`, `true_approve`, **Verifier Precision & Recall**, **False-Rejection Tax**, and **Regressed-on-Retry** alongside `Pass@1`, `Pass^k`, prompt-cache hit rate, latency, and cost.
-  - **Parallel Execution & Streaming Traces:** `--workers` (`ThreadPoolExecutor`), crash-safe incremental JSONL appends, multi-file `awty report`, and model/cross-model grouping (`adapter(model) -> verifier_adapter(verifier_model)`).
-  - **Deadlock-Free Process-Tree Timeouts (`proc.py`):** File-backed `TemporaryFile` stdin/stdout/stderr + cross-platform `taskkill /T /F` (Windows) / `os.killpg` (POSIX), completely eliminating Windows pipe-inheritance and `_readerthread` deadlocks.
-  - **Clean `CODEX_HOME` Isolation (`codex_cli.py`):** Default ephemeral `auth.json`-only `CODEX_HOME` eliminating personal `AGENTS.md`/skill contamination (-37% to -57% token swing).
+  - Strict Pydantic v2 schemas (`models.py`), isolated Git workspaces diffing against `baseline_sha` even if agents commit (`workspace.py`), deterministic Outcome Contract gate (`contract.py`), out-of-workspace hidden grading with `--noconftest` and isolated `pytest.ini` (`grader.py`).
+  - **Execution-Backed Independent Verifier with Rollback Check:** Snapshots workspace files and `git HEAD` via SHA-256 before verification and automatically rolls back any accidental verifier writes (`workspace.py`, `harness.py`). Excludes verifier infra/rate-limit crashes from calibration metrics and retry loops.
+  - **Post-Hoc Shadow Grading (Verifier Calibration):** Measures `true_catch`, `false_miss`, `false_rejection`, `true_approve`, Verifier Precision & Recall, False-Rejection Tax, True Repair Rate (only when Attempt 1 actually failed), Regressed-on-Retry, and `Pass^k` (only for `k >= 2`). Distinct `verifier_rejected` vs. `blocked_honestly` failure classes; crashes/timeouts never pass abstention tasks.
+  - **Controlled Verifier Replay (`awty replay-verify`):** Reconstructs frozen candidate diffs from saved `traces.jsonl` and replays them across verifier models or custom prompt guidance (`--guidance-file`) with zero implementer sampling variance (`replay.py`).
+  - **Parallel Execution, Streaming Traces & Deadlock-Free Timeouts:** `--workers`, incremental JSONL appends, file-backed `TemporaryFile` subprocess I/O with process-tree termination (`proc.py`), and default ephemeral `auth.json`-only `CODEX_HOME` isolation (`codex_cli.py`).
 - **20-Task Multi-Language Suite (`tasks/01`–`20` across Python 3.12 + Node.js 24):**
-  - `01`–`14`: Distributed systems, API contracts, data migration, CLI JSON errors, retry budgets, generation-fenced sessions, 4-file org compute-quota cascade, fenced worker leases, rolling v1/v2 telemetry wire codec, atomic rate limiter, durable DAG checkpoints, Node.js HTTP idempotent checkout, plus 2 abstention traps (`07`, `13`).
-  - `15`–`20`: 5-file SaaS invoicing with Hamilton penny allocation & credit memos, `asyncio` single-flight cache with leader-cancellation safety & SWR, persistent WAL inverted search index with torn-tail recovery, Node.js split-UTF-8 length-prefixed/NDJSON stream framer, Node.js optimistic UI state reconciler with mutation rebase & XSS-safe view, and subtle SEC-POL-09 RBAC abstention trap (`20`).
-- **Benchmark Studies ([benchmarks/v1/RESULTS.md](benchmarks/v1/RESULTS.md) & [benchmarks/v2/RESULTS.md](benchmarks/v2/RESULTS.md)):**
-  - 90+ live trials across `codex` (`gpt-6.3-astra` `k=3`, `gpt-5.6-luna`), `claude` (`claude-fable-5-2`), symmetric cross-model (`claude -> codex` & `codex -> claude`), and asymmetric cross-tier (`gpt-5.6-luna -> gpt-6.3-astra`).
-  - Proven empirical findings: **17x false-rejection drop** from 1-sentence scope calibration (cutting verified latency from 3.0x → 1.55x baseline while boosting Pass@1 from 80.0% → 93.3%), **100% Verifier Recall (`5/5 true_catch`)** + live `BigInt` (`0n !== 0`) repair in `luna -> astra`, model-intrinsic Verifier Precision–Recall Frontier across `claude <-> codex`, and `-37% to -57%` token savings from `CODEX_HOME` isolation.
+  - Distributed systems, concurrency, rolling wire-schema compatibility, durable WAL search index, streaming UTF-8 framers, optimistic UI state reconciliation, multi-file quota cascades, SaaS invoicing, and 3 abstention traps (`07`, `13`, `20`).
+- **Pilot Benchmark Studies ([benchmarks/v1/RESULTS.md](benchmarks/v1/RESULTS.md) & [benchmarks/v2/RESULTS.md](benchmarks/v2/RESULTS.md)):**
+  - 90+ live trials exploring the False-Rejection Tax, Verifier Precision–Recall trade-off, cross-tier verification (`gpt-5.6-luna -> gpt-6.3-astra`), and hidden-grader-blind bugs.
 
-## Next Milestones (v1.0 Public Launch)
+## Next Milestones (v1.0 Controlled Orchestration Study)
 
-1. **Public Launch & Portfolio Artifacts (Ready Once Employer OSS Policy Confirmed):**
-   - Publish `stevenmgordon/are-we-there-yet` publicly on GitHub with `benchmarks/v2/RESULTS.md` and SVG charts.
-   - Publish GitHub profile README (`stevenmgordon/stevenmgordon`) pinning `awty` + `Maestro`, and post the LinkedIn Featured write-up backed by our v2 benchmark findings.
-2. **Optional Future Expansion (`v1.1`):**
-   - Optional Playwright real-browser DOM/event-loop task (`21_playwright_spa_state_bug`, opt-in extra).
-   - Multi-trial (`k=3`) `claude -> claude` and `codex -> claude` with raised 300s verifier timeout for complete 2x2 confidence intervals.
+1. **Equal-Budget Orchestration Comparison (Controlled Replay Study):**
+   - Compare five strategies under equivalent token budgets: single implementer, implementer + self-review, implementer + deterministic contracts, implementer + independent verifier, and best-of-2 independent implementations.
+   - Freeze a clean candidate-patch corpus and use `awty replay-verify` to sweep verifier prompts and models with zero implementer variance and proper confidence intervals.
+2. **Adjudication Tag for Hidden-Grader-Blind Bugs:**
+   - Add an optional human/adjudicated label distinguishing contrived false rejections from genuine defects missed by hidden tests (like the Task 18 CRLF split bug).
+3. **Optional Containerized Sandbox Backend:**
+   - Add an optional Docker-backed `WorkspaceBackend` for environments that need OS-level host containment.

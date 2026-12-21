@@ -1,7 +1,7 @@
 # are-we-there-yet Benchmark Study v1 — Empirical Results & Annotated Transcripts
 
 **Date:** December 2026  
-**Suite:** 20 tamper-proof engineering tasks (`tasks/01`–`20`) across Python 3.12 and Node.js 24  
+**Suite:** 20 engineering tasks (`tasks/01`–`20`) with out-of-workspace hidden graders across Python 3.12 and Node.js 24  
 **Scope:** 49 completed live trials (+ 1 documented API rate-limit trial) comparing `baseline` vs. execution-backed `verified` (with SHA-256 effect fencing & post-hoc shadow grading) across **Codex CLI** (`gpt-6.3-astra`, `gpt-5.6-luna`), **Claude Code CLI** (`claude-fable-5-2`), and **Cross-Model Verification** (`codex -> claude`).
 
 ![are-we-there-yet (awty) v1 Benchmark Chart](chart.svg)

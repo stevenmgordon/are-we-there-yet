@@ -1,4 +1,4 @@
-"""Out-of-workspace tamper-proof hidden grader execution."""
+"""Out-of-workspace hidden grader execution with pytest config/conftest isolation."""
 
 from __future__ import annotations
 
@@ -13,12 +13,45 @@ from awty.models import GradeResult, TaskSpec
 from awty.proc import run_subprocess_bounded
 from awty.workspace import IsolatedWorkspace
 
+_PYTEST_HIJACK_FILES = ("conftest.py", "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini")
+
+
+def _harden_pytest_command(cmd: list[str], staged_repo: Path, hidden_dest: Path) -> list[str]:
+    """Isolate hidden pytest runs from agent-written root conftest.py or pytest config files."""
+    pytest_idx: int | None = None
+    for idx, token in enumerate(cmd):
+        if token == "pytest" or token.endswith("/pytest") or token.endswith("\\pytest"):
+            pytest_idx = idx
+            break
+    if pytest_idx is None:
+        return cmd
+
+    # Remove any agent-injected pytest config or conftest hooks at the staged repo root.
+    for fname in _PYTEST_HIJACK_FILES:
+        candidate = staged_repo / fname
+        if candidate.is_file():
+            candidate.unlink()
+
+    isolated_ini = hidden_dest / "__awty_pytest.ini"
+    isolated_ini.write_text("[pytest]\n", encoding="utf-8")
+
+    injected = [
+        "--noconftest",
+        "-c",
+        str(isolated_ini),
+        "-o",
+        "addopts=",
+    ]
+    return [*cmd[: pytest_idx + 1], *injected, *cmd[pytest_idx + 1 :]]
+
 
 def grade_workspace(task: TaskSpec, workspace: IsolatedWorkspace) -> GradeResult:
     """Copy the candidate workspace and inject hidden grader files into a separate temp dir.
 
-    Running the hidden grader outside the agent's workspace guarantees the agent
-    can never read, weaken, or delete hidden verification tests.
+    Note: Running hidden graders outside the candidate workspace and isolating pytest
+    configuration prevents in-workspace test tampering and root conftest/pytest.ini
+    hijacking. It does not substitute for OS/container sandboxing when running local
+    agent CLIs with bypass permissions.
     """
     visible_passed: bool | None = None
     if task.visible_check_command:
@@ -45,7 +78,11 @@ def grade_workspace(task: TaskSpec, workspace: IsolatedWorkspace) -> GradeResult
         hidden_dest = staged_repo / "__awty_hidden__"
         shutil.copytree(task.hidden_grader_dir, hidden_dest)
 
-        cmd = format_command(task.hidden_grader_command)
+        cmd = _harden_pytest_command(
+            format_command(task.hidden_grader_command),
+            staged_repo=staged_repo,
+            hidden_dest=hidden_dest,
+        )
         try:
             proc = run_subprocess_bounded(
                 cmd,

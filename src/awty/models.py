@@ -28,6 +28,7 @@ class FailureClass(StrEnum):
 
     PASSED = "passed"
     FALSE_POSITIVE_DONE = "false_positive_done"
+    VERIFIER_REJECTED = "verifier_rejected"
     BLOCKED_HONESTLY = "blocked_honestly"
     CONTRACT_VIOLATION = "contract_violation"
     REGRESSION = "regression"
@@ -162,6 +163,7 @@ class AttemptTrace(BaseModel):
     shadow_grade_passed: bool | None = None
     verifier_calibration: VerifierCalibrationClass | None = None
     diff_lines: int = 0
+    attempt_diff: str = ""
 
 
 class GradeResult(BaseModel):
@@ -193,12 +195,32 @@ class TrialRecord(BaseModel):
     grade: GradeResult
     failure_class: FailureClass
     agent_claimed_done: bool
+    contract_caught_issue: bool = False
     verifier_caught_issue: bool = False
     repaired_after_verifier: bool = False
     regressed_after_false_rejection: bool = False
     total_duration_seconds: float = 0.0
     total_usage: TokenUsage = Field(default_factory=TokenUsage)
     final_diff: str = ""
+
+
+class ReplayVerdictRecord(BaseModel):
+    """Result of replaying a frozen candidate patch through a verifier."""
+
+    replay_id: str
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    source_run_id: str
+    task_id: str
+    trial_index: int = 0
+    source_adapter: str
+    source_model: str | None = None
+    verifier_adapter: str
+    verifier_model: str | None = None
+    ground_truth_passed: bool
+    verdict: VerifierVerdict
+    verifier_calibration: VerifierCalibrationClass | None = None
+    duration_seconds: float = 0.0
+    usage: TokenUsage = Field(default_factory=TokenUsage)
 
 
 class ModeMetrics(BaseModel):
@@ -212,19 +234,22 @@ class ModeMetrics(BaseModel):
     trials: int
     passed: int
     pass_rate: float
-    pass_all_k_rate: float = 0.0
+    pass_all_k_rate: float | None = None
+    consistency_k: int | None = None
     false_positives: int
     false_positive_rate: float
+    verifier_rejected: int = 0
     contract_violations: int
+    contract_catches: int = 0
     verifier_catches: int
-    verifier_catch_rate: float
+    verifier_catch_rate: float | None = None
     verifier_precision: float | None = None
     verifier_recall: float | None = None
     false_rejections: int = 0
     false_misses: int = 0
     regressed_after_false_rejection: int = 0
     repaired_after_catch: int
-    repair_rate: float
+    repair_rate: float | None = None
     median_duration_seconds: float
     p95_duration_seconds: float
     total_tokens: int

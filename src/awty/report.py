@@ -129,6 +129,16 @@ def render_markdown_report(trials: list[TrialRecord], *, chart_filename: str | N
             f"{s.verifier_precision * 100:.1f}%" if s.verifier_precision is not None else "n/a"
         )
         rec_str = f"{s.verifier_recall * 100:.1f}%" if s.verifier_recall is not None else "n/a"
+        pass_k_str = (
+            f"{s.pass_all_k_rate * 100:.1f}% (k={s.consistency_k})"
+            if s.pass_all_k_rate is not None
+            else "n/a"
+        )
+        repair_str = (
+            f"{s.repair_rate * 100:.1f}% ({s.repaired_after_catch}/{s.verifier_catches + s.contract_catches})"
+            if s.repair_rate is not None
+            else "n/a"
+        )
         adapter_label = format_adapter_label(
             s.adapter,
             s.verifier_adapter,
@@ -139,10 +149,10 @@ def render_markdown_report(trials: list[TrialRecord], *, chart_filename: str | N
         lines.append(
             f"| `{adapter_label}` | `{s.mode.value}` | {s.trials} | "
             f"{s.pass_rate * 100:.1f}% ({s.passed}/{s.trials}) | "
-            f"{s.pass_all_k_rate * 100:.1f}% | "
+            f"{pass_k_str} | "
             f"{s.false_positive_rate * 100:.1f}% ({s.false_positives}) | "
             f"{prec_str} | {rec_str} | {s.false_rejections} | "
-            f"{s.repair_rate * 100:.1f}% ({s.repaired_after_catch}/{s.verifier_catches}) | "
+            f"{repair_str} | "
             f"{s.median_duration_seconds:.2f}s | "
             f"{s.mean_tokens_per_trial:,.0f} | "
             f"{s.cache_hit_rate * 100:.1f}% | "

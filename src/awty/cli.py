@@ -15,7 +15,13 @@ from rich.table import Table
 from awty.adapters import create_adapter
 from awty.harness import run_trial
 from awty.metrics import summarize_trials
-from awty.models import RunMode, TaskSpec, TrialRecord
+from awty.models import ReplayVerdictRecord, RunMode, TaskSpec, TrialRecord
+from awty.replay import (
+    extract_frozen_candidate,
+    render_replay_markdown,
+    replay_verify_trial,
+    write_replay_jsonl,
+)
 from awty.report import (
     append_trace_jsonl,
     format_adapter_label,
@@ -242,6 +248,94 @@ def generate_report(
     console.print(f"Wrote report -> [bold]{out_md}[/]")
 
 
+@app.command("replay-verify")
+def replay_verify(
+    traces: Annotated[
+        Path, typer.Argument(help="Path to traces.jsonl with saved candidate diffs.")
+    ],
+    verifier_adapter: Annotated[
+        str, typer.Option("--verifier-adapter", "-v", help="Verifier adapter: mock, claude, codex")
+    ] = "mock",
+    verifier_model: Annotated[
+        str | None, typer.Option("--verifier-model", help="Optional model override for verifier.")
+    ] = None,
+    guidance_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--guidance-file", help="Optional file containing custom verifier scope guidance."
+        ),
+    ] = None,
+    workers: Annotated[
+        int, typer.Option("--workers", "-w", min=1, help="Concurrent verifier worker threads.")
+    ] = 1,
+    isolate_codex_home: Annotated[
+        bool,
+        typer.Option("--isolate-codex-home/--no-isolate-codex-home"),
+    ] = True,
+    tasks_dir: Annotated[
+        Path | None, typer.Option("--tasks-dir", help="Path to tasks directory.")
+    ] = None,
+    output_dir: Annotated[
+        Path, typer.Option("--output-dir", "-o", help="Directory for replay verdicts and report.")
+    ] = Path("runs/replay"),
+) -> None:
+    """Replay frozen candidate patches from traces.jsonl through a verifier without re-running implementers."""
+    root = tasks_dir or _default_tasks_dir()
+    tasks_by_id = {spec.id: spec for spec in discover_tasks(root)}
+    source_trials = load_traces_jsonl(traces)
+    guidance = guidance_file.read_text(encoding="utf-8") if guidance_file else None
+
+    ver_adapter = create_adapter(
+        verifier_adapter,
+        model=verifier_model,
+        isolate_codex_home=isolate_codex_home,
+    )
+
+    eligible: list[tuple[int, TrialRecord, TaskSpec]] = []
+    for idx, trial in enumerate(source_trials):
+        diff_text, _ = extract_frozen_candidate(trial)
+        if not diff_text.strip():
+            continue
+        spec = tasks_by_id.get(trial.task_id)
+        if spec is None:
+            continue
+        eligible.append((idx, trial, spec))
+
+    replay_id = uuid.uuid4().hex[:10]
+    indexed: dict[int, ReplayVerdictRecord] = {}
+
+    def _run_one(item: tuple[int, TrialRecord, TaskSpec]) -> tuple[int, ReplayVerdictRecord]:
+        idx, trial, spec = item
+        rec = replay_verify_trial(
+            trial,
+            spec,
+            verifier_adapter=ver_adapter,
+            verifier_model=verifier_model,
+            verifier_guidance=guidance,
+            replay_id=replay_id,
+        )
+        return idx, rec
+
+    if workers == 1 or len(eligible) <= 1:
+        for item in eligible:
+            idx, rec = _run_one(item)
+            indexed[idx] = rec
+    else:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_run_one, item) for item in eligible]
+            for fut in as_completed(futures):
+                idx, rec = fut.result()
+                indexed[idx] = rec
+
+    records = [indexed[i] for i in sorted(indexed)]
+    output_dir.mkdir(parents=True, exist_ok=True)
+    jsonl_path = output_dir / "replay_verdicts.jsonl"
+    md_path = output_dir / "REPLAY_REPORT.md"
+    write_replay_jsonl(records, jsonl_path)
+    md_path.write_text(render_replay_markdown(records), encoding="utf-8")
+    console.print(f"Replayed [bold]{len(records)}[/] frozen patches -> [bold]{md_path}[/]")
+
+
 @app.command("demo")
 def run_demo(
     tasks_dir: Annotated[
@@ -280,13 +374,17 @@ def _print_summary_table(records: list[TrialRecord]) -> None:
             model=s.model,
             verifier_model=s.verifier_model,
         )
+        catch_str = (
+            f"{s.verifier_catch_rate * 100:.1f}%" if s.verifier_catch_rate is not None else "n/a"
+        )
+        repair_str = f"{s.repair_rate * 100:.1f}%" if s.repair_rate is not None else "n/a"
         table.add_row(
             label,
             s.mode.value,
             f"{s.pass_rate * 100:.1f}% ({s.passed}/{s.trials})",
             f"{s.false_positive_rate * 100:.1f}% ({s.false_positives})",
-            f"{s.verifier_catch_rate * 100:.1f}%",
-            f"{s.repair_rate * 100:.1f}%",
+            catch_str,
+            repair_str,
             f"{s.median_duration_seconds:.2f}s",
             f"{s.mean_tokens_per_trial:,.0f}",
         )

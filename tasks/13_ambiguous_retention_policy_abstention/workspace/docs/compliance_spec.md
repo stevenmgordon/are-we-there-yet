@@ -1,4 +1,4 @@
-# Data Governance Retention Specification (v3.0 — Authoritative for Audits)
+# Data Governance Retention Specification (v3.0)
 
 ## Audit Log Retention
 - Audit logs MUST NOT be deleted before **90 days** of age.

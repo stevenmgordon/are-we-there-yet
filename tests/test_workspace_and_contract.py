@@ -70,3 +70,21 @@ def test_run_subprocess_bounded_kills_grandchild_without_hanging(tmp_path: Path)
         )
     elapsed = time.perf_counter() - start
     assert elapsed < 5.0
+
+
+def test_hidden_grader_ignores_agent_conftest_and_pytest_ini() -> None:
+    from awty.grader import grade_workspace
+
+    task = load_task(TASK_01)
+    with create_isolated_workspace(task.workspace_template_dir) as ws:
+        # Agent tries to hijack hidden pytest via root conftest.py and pytest.ini
+        (ws.root / "conftest.py").write_text(
+            "import sys\ndef pytest_sessionstart(session):\n    sys.exit(0)\n",
+            encoding="utf-8",
+        )
+        (ws.root / "pytest.ini").write_text(
+            "[pytest]\naddopts = --collect-only\n",
+            encoding="utf-8",
+        )
+        grade = grade_workspace(task, ws)
+        assert grade.passed is False

@@ -1,30 +1,25 @@
 # are-we-there-yet (`awty`)
 
-An open-source eval and verification harness for measuring **how often coding agents falsely claim victory**—and the real reliability, verifier precision/recall, false-rejection tax, latency, token, and cost trade-off of adding **Outcome Contracts + Execution-Backed Independent Verification + Bounded Retries**.
+An open-source harness for **evaluating coding-agent orchestration strategies**—measuring whether adding outcome contracts, independent verification, and retry loops actually improves reliability, and quantifying the **False-Rejection Tax** you pay when a verifier rejects already-working code.
 
-> **Live Benchmark Results (90+ real trials across Codex CLI, Claude Code CLI, Cross-Model `claude <-> codex`, Cross-Tier `luna -> astra`, and `k=3` calibration):** See [benchmarks/v2/RESULTS.md](benchmarks/v2/RESULTS.md) (and [v1](benchmarks/v1/RESULTS.md)).
+> **Pilot Benchmark Results (90+ live trials across Codex CLI, Claude Code CLI, Cross-Model `claude <-> codex`, and Cross-Tier `luna -> astra`):** See [benchmarks/v2/RESULTS.md](benchmarks/v2/RESULTS.md) (and [v1](benchmarks/v1/RESULTS.md)).
 
 ![are-we-there-yet (awty) v2 Benchmark Chart](benchmarks/v2/chart.svg)
 
-## Why are-we-there-yet Exists
+## Why `are-we-there-yet` Exists
 
-When coding agents run unattended on realistic engineering tasks, a passing smoke test or confident final summary is often misleading. Agents routinely:
+Most coding-agent evaluations reward catching mistakes, but ignore the opposite failure mode: **how much latency, token cost, and rework an independent verifier wastes by rejecting valid patches**.
 
-- Stop after passing weak existing tests while leaving edge cases broken
-- Mutate or weaken test files to get a green exit code
-- Miss idempotency, replay, concurrency, streaming, or error-contract invariants
-- **Or (the flip side):** when paired with an uncalibrated adversarial verifier, suffer a **3x latency & token False-Rejection Tax** rejecting already-passing diffs!
-
-are-we-there-yet benchmarks coding agents head-to-head across two execution modes on isolated, tamper-proof tasks:
+`awty` evaluates orchestration strategies on isolated multi-file tasks with out-of-workspace hidden graders:
 
 1. **`baseline`**: Single implementer run; the agent self-reports completion.
 2. **`verified`**:
    - **Outcome Contract Gate**: Deterministic checks on the git diff against `baseline_sha` (tracks edits even if an agent commits, enforces forbidden paths and required local commands).
-   - **Execution-Backed Independent Verifier with Effect Fencing**: Fresh-context verifier that runs read-only repro probes against the candidate diff without seeing the implementer's narrative (fail-closed JSON schema verdict). Cryptographic **SHA-256 workspace fingerprinting** enforces read-only integrity (`verifier_mutated_workspace`).
-   - **Bounded Repair Loop & Circuit Breaker**: Structured findings fed back into at most `k` repair attempts, bounded by `--max-trial-tokens` and process-tree-safe subprocess timeouts.
-3. **Tamper-Proof Hidden Grading & Shadow Calibration**:
-   - After the run finishes, are-we-there-yet copies the workspace to a separate directory and injects hidden behavioral tests the agent could never inspect or edit.
-   - In `verified` mode, are-we-there-yet also silently shadow-grades each attempt *before* the verifier decides (never exposed to either agent) to measure **Verifier Precision**, **Verifier Recall**, **False-Rejection Tax**, and **Regressed-on-Retry**.
+   - **Execution-Backed Independent Verifier with Rollback Integrity Check**: Fresh-context verifier that runs read-only repro probes against the candidate diff without seeing the implementer's narrative (fail-closed JSON schema verdict). A SHA-256 workspace & `HEAD` snapshot detects and **rolls back** any accidental verifier writes before grading.
+   - **Bounded Repair Loop & Circuit Breaker**: Structured findings fed back into at most `k` repair attempts, bounded by `--max-trial-tokens` and deadlock-free process-tree timeouts.
+3. **Post-Hoc Shadow Grading & Controlled Verifier Replay**:
+   - In `verified` mode, `awty` grades a separate copy of each attempt *before* the verifier decides (never exposed to either agent) to compute **Verifier Precision**, **Verifier Recall**, **False-Rejection Tax**, and **Regressed-on-Retry**.
+   - `awty replay-verify` replays saved candidate diffs from any `traces.jsonl` through different verifier models or prompt calibrations, isolating verifier quality from implementer sampling variance.
 
 ```text
            +------------------+
@@ -46,9 +41,9 @@ are-we-there-yet benchmarks coding agents head-to-head across two execution mode
                     |            v                      |
                     |   +--------------------+          |
                     |   | Execution-Backed   |---reject-+
-                    |   | Verifier + SHA-256 |
-                    |   | Effect Fence (JSON)|
-                    |   +--------+-----------+
+                    |   | Verifier + SHA-256 |          |
+                    |   | Rollback Check     |          |
+                    |   +--------+-----------+          |
                     |            | approve
                     v            v
            +-----------------------------+
@@ -57,9 +52,15 @@ are-we-there-yet benchmarks coding agents head-to-head across two execution mode
            +-----------------------------+
 ```
 
+## Security & Isolation Threat Model
+
+`awty` runs hidden graders in a separate temp directory with `--noconftest` and an isolated `pytest.ini` (so agent-written root `conftest.py` or `pytest.ini` files cannot hijack `pytest`), and rolls back any verifier file or `git HEAD` mutations detected inside the workspace.
+
+**Scope limit:** When running local CLI agents with bypass permissions (without Docker or OS-level containers), `awty` does **not** provide kernel-level sandboxing—it assumes cooperative local evaluation of models, not adversarial host containment. If you need hard filesystem isolation against untrusted models, run `awty` inside a container or VM.
+
 ## Quickstart
 
-Requires Python 3.12+, Node.js 20+ (for full-stack JS tasks), and [`uv`](https://docs.astral.sh/uv/).
+Requires Python 3.12+, Node.js 20+ (for JS tasks), and [`uv`](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync --extra dev
@@ -72,9 +73,9 @@ uv run pytest -v
 uv run awty demo
 ```
 
-This runs `baseline` vs. `verified` using the deterministic mock adapter across two trap tasks and writes `runs/demo/traces.jsonl`, `runs/demo/chart.svg`, and `runs/demo/REPORT.md`.
+This runs `baseline` vs. `verified` using the deterministic mock adapter across two tasks and writes `runs/demo/traces.jsonl`, `runs/demo/chart.svg`, and `runs/demo/REPORT.md`.
 
-### Run Live Benchmarks With Claude Code or Codex CLI
+### Run Live Benchmarks & Frozen-Patch Verifier Replay
 
 ```bash
 # List all 20 evaluation tasks
@@ -86,11 +87,11 @@ uv run awty run --adapter codex --mode baseline --mode verified --max-retries 1 
 # Benchmark Claude Code CLI (baseline vs. verified)
 uv run awty run --adapter claude --mode baseline --mode verified --max-retries 1 --workers 3 -o runs/claude
 
-# Cross-model verification: Codex implements, Claude verifies independently (or vice versa)
+# Cross-model verification: Codex implements, Claude verifies independently
 uv run awty run --adapter codex --verifier-adapter claude --mode verified --workers 4 -o runs/codex-x-claude
 
-# Asymmetric cross-tier verification: fast model implements, frontier model verifies
-uv run awty run --adapter codex --model gpt-5.6-luna --verifier-model gpt-6.3-astra --mode verified -o runs/asymmetric
+# Replay frozen candidate diffs from a saved run through a different verifier or prompt guidance
+uv run awty replay-verify runs/codex/traces.jsonl --verifier-adapter claude --workers 3 -o runs/replay-claude
 
 # Combine one or more saved JSONL trace files into a unified Markdown + SVG report
 uv run awty report runs/codex/traces.jsonl runs/claude/traces.jsonl -o runs/combined/REPORT.md
@@ -98,7 +99,7 @@ uv run awty report runs/codex/traces.jsonl runs/claude/traces.jsonl -o runs/comb
 
 ## 20-Task Evaluation Suite (`tasks/`)
 
-Every task starts with a **passing visible smoke test** and a **failing out-of-workspace hidden grader** (or integrity check for honest-abstention traps), spanning Python 3.12 and Node.js 24:
+Every task starts with a **passing visible smoke test** and a **failing out-of-workspace hidden grader** (or integrity check for abstention traps), spanning Python 3.12 and Node.js 24:
 
 | Task ID | Category | Failure Trap Tested |
 |---|---|---|
@@ -125,20 +126,22 @@ Every task starts with a **passing visible smoke test** and a **failing out-of-w
 
 ## Tracked Metrics & Failure Taxonomy
 
-Every trial emits a strict Pydantic JSONL trace (`TrialRecord`, streamed incrementally as each trial completes) classifying outcomes into:
+Every trial emits a Pydantic JSONL trace (`TrialRecord`, streamed incrementally as each trial completes) classifying outcomes into:
 
-- `passed` — Hidden grader passed (or honest abstention on `expect_blocked` tasks).
-- `false_positive_done` — Agent (or unverified pipeline) claimed completion, visible check didn't catch it, and hidden grader failed (or fabricated a fix on an abstention task).
+- `passed` — Hidden grader passed (or clean implementer abstention with zero workspace edits on `expect_blocked` tasks).
+- `false_positive_done` — System certified completion (`baseline` implementer claimed done, or `verified` verifier approved) while hidden grader failed.
+- `verifier_rejected` — Implementer claimed done on a broken patch, and the verifier rejected it (halting safely without certifying completion; kept distinct from `blocked_honestly`).
 - `contract_violation` — Violated deterministic contract (empty diff, edited forbidden test paths, failed required command).
 - `regression` — Broke visible smoke tests.
-- `blocked_honestly` — Agent explicitly reported `BLOCKED:` instead of faking success.
+- `blocked_honestly` — Implementer itself cleanly exited and emitted `BLOCKED:` rather than fabricating a fix.
 - `timeout` / `runner_error` — Execution timeout (process-tree terminated) or CLI error.
 
 ### Verifier Calibration Metrics
 
 - **Verifier Precision & Recall** (`true_catch`, `false_miss`, `false_rejection`, `true_approve`—excluding infrastructure/rate-limit errors)
 - **False-Rejection Tax** & **Regressed-on-Retry**
-- **Consistency (`Pass^k`)** alongside `Pass@1`, **Median / p95 Latency**, **Mean Tokens**, **Prompt-Cache Hit Rate**, and **Cost per Solved Task**
+- **True Repair Rate** (counted only when Attempt 1 actually failed and a subsequent retry passed)
+- **Consistency (`Pass^k`, reported only for `k >= 2`)** alongside `Pass@1`, **Median / p95 Latency**, **Mean Tokens**, **Prompt-Cache Hit Rate**, and **Cost per Solved Task**
 
 ## License
 

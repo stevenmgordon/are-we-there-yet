@@ -586,6 +586,7 @@ def _run_best_of_2_trial(
     shadow_grade_attempts: bool,
     max_trial_tokens: int | None,
     verifier_guidance: str | None,
+    docker_grader_image: str | None = None,
 ) -> TrialRecord:
     """Execute two independent implementations from scratch and select the winner."""
     started = time.perf_counter()
@@ -629,7 +630,7 @@ def _run_best_of_2_trial(
             contract_caught_issue = True
         shadow_a: bool | None = None
         if shadow_grade_attempts and clean_a and contract_a is not None and contract_a.passed:
-            g_a = grade_workspace(task, ws_a)
+            g_a = grade_workspace(task, ws_a, docker_grader_image=docker_grader_image)
             shadow_a = False if task.expect_blocked else g_a.passed
 
         trace_a = AttemptTrace(
@@ -680,7 +681,7 @@ def _run_best_of_2_trial(
                 contract_caught_issue = True
             shadow_b: bool | None = None
             if shadow_grade_attempts and clean_b and contract_b is not None and contract_b.passed:
-                g_b = grade_workspace(task, ws_b)
+                g_b = grade_workspace(task, ws_b, docker_grader_image=docker_grader_image)
                 shadow_b = False if task.expect_blocked else g_b.passed
 
             trace_b = AttemptTrace(
@@ -818,7 +819,7 @@ def _run_best_of_2_trial(
 
         # Order attempts so the chosen candidate is `attempts[-1]` for uniform classification.
         attempts = [other_trace, chosen_trace] if other_trace is not None else [chosen_trace]
-        grade = grade_workspace(task, chosen_ws)
+        grade = grade_workspace(task, chosen_ws, docker_grader_image=docker_grader_image)
         final_diff = chosen_ws.diff_text()
         final_changed_files = chosen_ws.changed_files()
         final_fp = chosen_ws.file_fingerprint()
@@ -901,6 +902,7 @@ def run_trial(
     shadow_grade_attempts: bool = True,
     max_trial_tokens: int | None = None,
     verifier_guidance: str | None = None,
+    docker_grader_image: str | None = None,
 ) -> TrialRecord:
     """Execute one isolated trial of `task` under the requested orchestration strategy."""
     effective_run_id = run_id or uuid.uuid4().hex[:10]
@@ -918,6 +920,7 @@ def run_trial(
             shadow_grade_attempts=shadow_grade_attempts,
             max_trial_tokens=max_trial_tokens,
             verifier_guidance=verifier_guidance,
+            docker_grader_image=docker_grader_image,
         )
 
     max_attempts = 1 if mode == RunMode.BASELINE else max(1, 1 + max_retries)
@@ -1034,7 +1037,9 @@ def run_trial(
             # Never exposed to the implementer or verifier.
             shadow_passed: bool | None = None
             if shadow_grade_attempts:
-                shadow_grade = grade_workspace(task, workspace)
+                shadow_grade = grade_workspace(
+                    task, workspace, docker_grader_image=docker_grader_image
+                )
                 # Implementer already claimed_done=True to reach here, so abstention failed.
                 shadow_passed = False if task.expect_blocked else shadow_grade.passed
 
@@ -1141,7 +1146,7 @@ def run_trial(
                 break
 
         # Final out-of-workspace hidden grading
-        grade = grade_workspace(task, workspace)
+        grade = grade_workspace(task, workspace, docker_grader_image=docker_grader_image)
         final_diff = workspace.diff_text()
         final_changed_files = workspace.changed_files()
         final_fp = workspace.file_fingerprint()

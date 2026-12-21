@@ -55,7 +55,9 @@ Every verification-bearing strategy runs **Post-Hoc Shadow Grading** before the 
 
 `awty` runs hidden graders in a separate temp directory using isolated Python startup (`python -I` / `PYTHONSAFEPATH=1`, appending the staged workspace to the end of `sys.path` only after `pytest` loads), `--noconftest`, and an isolated `pytest.ini`—preventing agent-written root `pytest.py`, `sitecustomize.py`, `conftest.py`, or config files from hijacking grading. It also rolls back any verifier file or `git HEAD` mutations detected inside the workspace and treats mutations or malformed verdict JSON as `verifier_error`.
 
-**Scope limit:** When running local CLI agents with bypass permissions (without Docker or OS-level containers), `awty` does **not** provide kernel-level sandboxing—it assumes cooperative local evaluation of models, not adversarial host containment. If you need hard filesystem isolation against untrusted models, run `awty` inside a container or VM.
+**Optional Docker Grader Isolation:** Build the included [Dockerfile.sandbox](Dockerfile.sandbox) (`docker build -f Dockerfile.sandbox -t awty-sandbox:latest .`) and pass `--docker-grader-image awty-sandbox:latest` to execute hidden graders inside a hardened `--network=none --cap-drop=ALL --read-only --pids-limit=256` container.
+
+**Scope limit:** When running local CLI agents directly on the host with bypass permissions (without running the outer harness inside a container/VM), host filesystem isolation during agent execution still depends on cooperative local evaluation. For adversarial host containment of untrusted models, run `awty` itself inside a container or VM.
 
 ## Quickstart
 

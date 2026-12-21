@@ -149,6 +149,13 @@ def run_benchmark(
             help="Use ephemeral CODEX_HOME with auth.json only to avoid personal skill contamination.",
         ),
     ] = True,
+    docker_grader_image: Annotated[
+        str | None,
+        typer.Option(
+            "--docker-grader-image",
+            help="Optional Docker image (e.g. awty-sandbox:latest) to run hidden graders inside a network-disabled container.",
+        ),
+    ] = None,
     tasks_dir: Annotated[
         Path | None, typer.Option("--tasks-dir", help="Path to tasks directory.")
     ] = None,
@@ -228,6 +235,7 @@ def run_benchmark(
             run_id=run_id,
             trial_index=trial_idx,
             max_trial_tokens=max_trial_tokens,
+            docker_grader_image=docker_grader_image,
         )
         status_style = "green" if record.grade.passed else "red"
         with write_lock:
@@ -534,6 +542,13 @@ def replay_verify(
         bool,
         typer.Option("--isolate-codex-home/--no-isolate-codex-home"),
     ] = True,
+    docker_grader_image: Annotated[
+        str | None,
+        typer.Option(
+            "--docker-grader-image",
+            help="Optional Docker image to isolate hidden re-grading for legacy traces.",
+        ),
+    ] = None,
     tasks_dir: Annotated[
         Path | None, typer.Option("--tasks-dir", help="Path to tasks directory.")
     ] = None,
@@ -582,6 +597,7 @@ def replay_verify(
                 verifier_guidance=guidance,
                 replay_id=replay_id,
                 require_fingerprint=not allow_legacy_traces,
+                docker_grader_image=docker_grader_image,
             )
         except Exception as exc:  # noqa: BLE001
             rec = ReplayVerdictRecord(

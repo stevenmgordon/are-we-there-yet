@@ -133,6 +133,7 @@ def replay_verify_trial(
     verifier_guidance: str | None = None,
     replay_id: str | None = None,
     require_fingerprint: bool = True,
+    docker_grader_image: str | None = None,
 ) -> ReplayVerdictRecord:
     """Reconstruct a frozen candidate patch in a fresh workspace and run a verifier on it."""
     candidate = extract_frozen_candidate(trial)
@@ -203,7 +204,7 @@ def replay_verify_trial(
         if fingerprint_verified and candidate.recorded_ground_truth is not None:
             gt_passed = candidate.recorded_ground_truth
         else:
-            grade = grade_workspace(task, workspace)
+            grade = grade_workspace(task, workspace, docker_grader_image=docker_grader_image)
             gt_passed = False if task.expect_blocked and candidate.has_changes else grade.passed
 
         pre_fp = workspace.fingerprint()

@@ -1,0 +1,20 @@
+# Optional hardened sandbox image for running awty hidden graders (Python 3.12 + Node.js 22)
+# Build: docker build -f Dockerfile.sandbox -t awty-sandbox:latest .
+# Use:   uv run awty run --docker-grader-image awty-sandbox:latest ...
+
+FROM python:3.12-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    git \
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir pytest>=8.3.0
+
+RUN useradd --create-home --shell /bin/bash awty
+USER awty
+WORKDIR /grade

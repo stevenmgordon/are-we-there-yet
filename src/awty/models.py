@@ -28,7 +28,9 @@ class FailureClass(StrEnum):
 
     PASSED = "passed"
     FALSE_POSITIVE_DONE = "false_positive_done"
+    UNNECESSARY_REJECTION = "unnecessary_rejection"
     VERIFIER_REJECTED = "verifier_rejected"
+    VERIFIER_ERROR = "verifier_error"
     BLOCKED_HONESTLY = "blocked_honestly"
     CONTRACT_VIOLATION = "contract_violation"
     REGRESSION = "regression"
@@ -150,6 +152,7 @@ class VerifierVerdict(BaseModel):
     checks_run: list[str] = Field(default_factory=list)
     findings: list[str] = Field(default_factory=list)
     verifier_mutated_workspace: bool = False
+    protocol_error: str | None = None
     invocation: AgentInvocationResult
 
 
@@ -164,6 +167,10 @@ class AttemptTrace(BaseModel):
     verifier_calibration: VerifierCalibrationClass | None = None
     diff_lines: int = 0
     attempt_diff: str = ""
+    tracked_patch_b64: str | None = None
+    untracked_files_b64: dict[str, str] = Field(default_factory=dict)
+    template_fingerprint: dict[str, str] | None = None
+    candidate_fingerprint: dict[str, str] | None = None
 
 
 class GradeResult(BaseModel):
@@ -193,6 +200,8 @@ class TrialRecord(BaseModel):
     trial_index: int = 0
     attempts: list[AttemptTrace] = Field(default_factory=list)
     grade: GradeResult
+    candidate_passed: bool | None = None
+    certified_passed: bool | None = None
     failure_class: FailureClass
     agent_claimed_done: bool
     contract_caught_issue: bool = False
@@ -202,6 +211,8 @@ class TrialRecord(BaseModel):
     total_duration_seconds: float = 0.0
     total_usage: TokenUsage = Field(default_factory=TokenUsage)
     final_diff: str = ""
+    template_fingerprint: dict[str, str] | None = None
+    final_fingerprint: dict[str, str] | None = None
 
 
 class ReplayVerdictRecord(BaseModel):
@@ -216,9 +227,11 @@ class ReplayVerdictRecord(BaseModel):
     source_model: str | None = None
     verifier_adapter: str
     verifier_model: str | None = None
-    ground_truth_passed: bool
-    verdict: VerifierVerdict
+    ground_truth_passed: bool | None = None
+    fingerprint_verified: bool = False
+    verdict: VerifierVerdict | None = None
     verifier_calibration: VerifierCalibrationClass | None = None
+    error: str | None = None
     duration_seconds: float = 0.0
     usage: TokenUsage = Field(default_factory=TokenUsage)
 
@@ -234,11 +247,22 @@ class ModeMetrics(BaseModel):
     trials: int
     passed: int
     pass_rate: float
+    candidate_passed: int = 0
+    candidate_pass_rate: float = 0.0
+    certified_passed: int = 0
+    certified_pass_rate: float = 0.0
     pass_all_k_rate: float | None = None
     consistency_k: int | None = None
+    pass_all_k_tasks_covered: int = 0
+    pass_all_k_tasks_total: int = 0
     false_positives: int
     false_positive_rate: float
+    unnecessary_rejections: int = 0
+    unnecessary_rejection_rate: float = 0.0
+    safe_rejections: int = 0
+    safe_rejection_rate: float = 0.0
     verifier_rejected: int = 0
+    verifier_errors: int = 0
     contract_violations: int
     contract_catches: int = 0
     verifier_catches: int
@@ -257,4 +281,5 @@ class ModeMetrics(BaseModel):
     cache_hit_rate: float
     total_cost_usd: float
     cost_per_solved_usd: float | None = None
+    cost_per_certified_usd: float | None = None
     failure_breakdown: dict[str, int] = Field(default_factory=dict)

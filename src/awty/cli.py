@@ -17,6 +17,7 @@ from awty.harness import run_trial
 from awty.metrics import summarize_trials
 from awty.models import ReplayVerdictRecord, RunMode, TaskSpec, TrialRecord
 from awty.replay import (
+    append_replay_jsonl,
     extract_frozen_candidate,
     render_replay_markdown,
     replay_verify_trial,
@@ -212,14 +213,15 @@ def run_benchmark(
     report_path = output_dir / "REPORT.md"
 
     write_traces_jsonl(records, traces_path)
-    summaries = summarize_trials(records)
+    target_k = trials if trials >= 2 else None
+    summaries = summarize_trials(records, target_k=target_k)
     chart_path.write_text(render_svg_chart(summaries), encoding="utf-8")
     report_path.write_text(
-        render_markdown_report(records, chart_filename=chart_path.name),
+        render_markdown_report(records, chart_filename=chart_path.name, target_k=target_k),
         encoding="utf-8",
     )
 
-    _print_summary_table(records)
+    _print_summary_table(records, target_k=target_k)
     console.print(f"\nSaved traces -> [bold]{traces_path}[/]")
     console.print(f"Saved report -> [bold]{report_path}[/]")
 
@@ -230,6 +232,14 @@ def generate_report(
     output: Annotated[
         Path | None, typer.Option("--output", "-o", help="Markdown report path.")
     ] = None,
+    consistency_k: Annotated[
+        int | None,
+        typer.Option(
+            "--consistency-k",
+            min=2,
+            help="Explicit k for Pass^k consistency reporting (reports task coverage alongside).",
+        ),
+    ] = None,
 ) -> None:
     """Render a Markdown report and SVG chart from one or more traces.jsonl files."""
     records: list[TrialRecord] = []
@@ -238,13 +248,13 @@ def generate_report(
     out_md = output or traces[0].with_name("REPORT.md")
     out_md.parent.mkdir(parents=True, exist_ok=True)
     chart_path = out_md.with_name("chart.svg")
-    summaries = summarize_trials(records)
+    summaries = summarize_trials(records, target_k=consistency_k)
     chart_path.write_text(render_svg_chart(summaries), encoding="utf-8")
     out_md.write_text(
-        render_markdown_report(records, chart_filename=chart_path.name),
+        render_markdown_report(records, chart_filename=chart_path.name, target_k=consistency_k),
         encoding="utf-8",
     )
-    _print_summary_table(records)
+    _print_summary_table(records, target_k=consistency_k)
     console.print(f"Wrote report -> [bold]{out_md}[/]")
 
 
@@ -265,6 +275,13 @@ def replay_verify(
             "--guidance-file", help="Optional file containing custom verifier scope guidance."
         ),
     ] = None,
+    allow_legacy_traces: Annotated[
+        bool,
+        typer.Option(
+            "--allow-legacy-traces",
+            help="Allow replaying older traces missing SHA-256 candidate fingerprints (re-grades reconstructed workspace).",
+        ),
+    ] = False,
     workers: Annotated[
         int, typer.Option("--workers", "-w", min=1, help="Concurrent verifier worker threads.")
     ] = 1,
@@ -293,8 +310,8 @@ def replay_verify(
 
     eligible: list[tuple[int, TrialRecord, TaskSpec]] = []
     for idx, trial in enumerate(source_trials):
-        diff_text, _ = extract_frozen_candidate(trial)
-        if not diff_text.strip():
+        candidate = extract_frozen_candidate(trial)
+        if not candidate.has_changes:
             continue
         spec = tasks_by_id.get(trial.task_id)
         if spec is None:
@@ -302,18 +319,49 @@ def replay_verify(
         eligible.append((idx, trial, spec))
 
     replay_id = uuid.uuid4().hex[:10]
+    output_dir.mkdir(parents=True, exist_ok=True)
+    jsonl_path = output_dir / "replay_verdicts.jsonl"
+    jsonl_path.write_text("", encoding="utf-8")
+
+    write_lock = threading.Lock()
     indexed: dict[int, ReplayVerdictRecord] = {}
 
     def _run_one(item: tuple[int, TrialRecord, TaskSpec]) -> tuple[int, ReplayVerdictRecord]:
         idx, trial, spec = item
-        rec = replay_verify_trial(
-            trial,
-            spec,
-            verifier_adapter=ver_adapter,
-            verifier_model=verifier_model,
-            verifier_guidance=guidance,
-            replay_id=replay_id,
-        )
+        try:
+            rec = replay_verify_trial(
+                trial,
+                spec,
+                verifier_adapter=ver_adapter,
+                verifier_model=verifier_model,
+                verifier_guidance=guidance,
+                replay_id=replay_id,
+                require_fingerprint=not allow_legacy_traces,
+            )
+        except Exception as exc:  # noqa: BLE001
+            rec = ReplayVerdictRecord(
+                replay_id=replay_id,
+                source_run_id=trial.run_id,
+                task_id=trial.task_id,
+                trial_index=trial.trial_index,
+                source_adapter=trial.adapter,
+                source_model=trial.model,
+                verifier_adapter=ver_adapter.name,
+                verifier_model=verifier_model,
+                fingerprint_verified=False,
+                error=f"Unhandled replay error: {exc}",
+            )
+        with write_lock:
+            append_replay_jsonl(rec, jsonl_path)
+            status = (
+                rec.verifier_calibration.value
+                if rec.verifier_calibration is not None
+                else ("recon_error" if rec.verdict is None else "infra_error")
+            )
+            console.print(
+                f"  -> [cyan]{spec.id}[/] [yellow]{status}[/] "
+                f"(fp_verified={rec.fingerprint_verified}, {rec.duration_seconds:.2f}s)"
+            )
         return idx, rec
 
     if workers == 1 or len(eligible) <= 1:
@@ -328,8 +376,6 @@ def replay_verify(
                 indexed[idx] = rec
 
     records = [indexed[i] for i in sorted(indexed)]
-    output_dir.mkdir(parents=True, exist_ok=True)
-    jsonl_path = output_dir / "replay_verdicts.jsonl"
     md_path = output_dir / "REPLAY_REPORT.md"
     write_replay_jsonl(records, jsonl_path)
     md_path.write_text(render_replay_markdown(records), encoding="utf-8")
@@ -355,18 +401,19 @@ def run_demo(
     )
 
 
-def _print_summary_table(records: list[TrialRecord]) -> None:
+def _print_summary_table(records: list[TrialRecord], *, target_k: int | None = None) -> None:
     table = Table(title="are-we-there-yet (awty) Summary")
     table.add_column("Adapter")
     table.add_column("Mode")
-    table.add_column("Pass Rate", justify="right")
-    table.add_column("False-Positive", justify="right")
+    table.add_column("Certified", justify="right")
+    table.add_column("Candidate", justify="right")
+    table.add_column("False-Cert", justify="right")
     table.add_column("Verifier Catch", justify="right")
     table.add_column("Repair Rate", justify="right")
     table.add_column("Median Time", justify="right")
     table.add_column("Mean Tokens", justify="right")
 
-    for s in summarize_trials(records):
+    for s in summarize_trials(records, target_k=target_k):
         label = format_adapter_label(
             s.adapter,
             s.verifier_adapter,
@@ -381,7 +428,8 @@ def _print_summary_table(records: list[TrialRecord]) -> None:
         table.add_row(
             label,
             s.mode.value,
-            f"{s.pass_rate * 100:.1f}% ({s.passed}/{s.trials})",
+            f"{s.certified_pass_rate * 100:.1f}% ({s.certified_passed}/{s.trials})",
+            f"{s.candidate_pass_rate * 100:.1f}% ({s.candidate_passed}/{s.trials})",
             f"{s.false_positive_rate * 100:.1f}% ({s.false_positives})",
             catch_str,
             repair_str,

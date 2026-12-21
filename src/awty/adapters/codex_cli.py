@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from awty.adapters.base import AgentRequest
+from awty.adapters.base import AgentRequest, is_explicit_abstention
 from awty.models import AgentInvocationResult, AgentRole, TokenUsage
 from awty.proc import run_subprocess_bounded
 
@@ -71,7 +71,7 @@ def parse_codex_jsonl_output(
         cost_usd=0.0,
     )
 
-    claimed_done = exit_code == 0 and not errors and "BLOCKED:" not in last_message.upper()
+    claimed_done = exit_code == 0 and not errors and not is_explicit_abstention(last_message)
 
     return AgentInvocationResult(
         adapter="codex",

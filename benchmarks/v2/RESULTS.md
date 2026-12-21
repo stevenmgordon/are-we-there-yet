@@ -6,7 +6,7 @@
 
 ![are-we-there-yet (awty) v2 Hard-5 Benchmark Chart](chart.svg)
 
-> **Methodological Caveats:** This is a directional pilot study with small per-arm sample sizes (`n=2` to `n=15`, no confidence intervals). The Hard-5 subset was selected after v1, and the verifier scope-calibration sentence was tuned on the same 5 tasks. Local CLI runs execute with bypass permissions rather than OS containers, and raw run traces (`runs/`) are gitignored locally (you can re-run any configuration or replay frozen patches with `awty replay-verify`).
+> **Methodological Caveats:** This is a directional pilot study with small per-arm sample sizes (`n=2` to `n=15`, no confidence intervals). The Hard-5 subset was selected after v1, and the verifier scope-calibration sentence was tuned on the same 5 tasks. Local CLI runs execute with bypass permissions rather than OS containers, and raw run traces (`runs/`) are gitignored locally (you can re-run any configuration or replay frozen patches with `awty replay-verify`). Pass@1 figures in the historical v2 matrix below reflect candidate hidden-grader correctness prior to v0.6's separation of **Certified Success** vs. **Candidate Pass** and strict full-coverage `Pass^k`.
 
 ---
 
@@ -18,7 +18,7 @@
 | `codex` (`gpt-6.3-astra`, `k=3`, calibrated) | `verified` | 15 | 93.3% (14/15)\*\* | 80.0% (k=3) | 6.7% (1) | 0.0% | 0.0% | 1 | 1 | 123.8s | 258,824 | n/a\* |
 | `codex(gpt-5.6-luna)` | `baseline` | 5 | 80.0% (4/5) | n/a | 20.0% (1) | n/a | n/a | 0 | 0 | 133.7s | 275,849 | n/a\* |
 | `codex(gpt-5.6-luna)` | `verified` | 4 | 75.0% (3/4)\*\*\* | n/a | 0.0% (0) | 50.0% | 100.0% | 2 | 0 | 395.4s | 722,715 | n/a\* |
-| `codex(gpt-5.6-luna) -> codex(gpt-6.3-astra)` | `verified` | 9 | 77.8% (7/9)\*\*\* | 80.0% (k=2) | 0.0% (0) | 35.7% | 100.0% (5/5) | 9 | 0 | 343.9s | 742,041 | n/a\* |
+| `codex(gpt-5.6-luna) -> codex(gpt-6.3-astra)` | `verified` | 9 | 77.8% (7/9)\*\*\* | n/a\*\*\*\*\* | 0.0% (0) | 35.7% | 100.0% (5/5) | 9 | 0 | 343.9s | 742,041 | n/a\* |
 | `claude` (`claude-fable-5-2`) | `baseline` | 5 | 100.0% (5/5) | n/a | 0.0% (0) | n/a | n/a | 0 | 0 | 243.3s | 166,098 | \$1.14 |
 | `claude -> codex` | `verified` | 5 | 100.0% (5/5) | n/a | 0.0% (0) | 0.0% | n/a | 4 | 0 | 548.7s | 509,693 | \$1.77 |
 | `codex -> claude` (completed)\*\*\*\* | `verified` | 2 | 50.0% (1/2) | n/a | 50.0% (1) | n/a | 0.0% | 0 | 1 | 191.4s | 325,898 | \$1.63 |
@@ -26,7 +26,8 @@
 \* Codex CLI JSONL telemetry reports exact tokens and cache hits (74–86%), not USD cost.  
 \*\* On calibrated `gpt-6.3-astra`, shadow grading recorded `0` true catches (`tp=0, fp=1, fn=1`), so the 80.0% → 93.3% Pass@1 difference vs. baseline reflects Attempt-1 sampling variance (`n=15`) rather than causal verifier repair.  
 \*\*\* On Task `10`, both `luna -> luna` and `luna -> astra` caught every broken patch (`5/5 true_catch` on `luna -> astra`), halting completion rather than certifying a broken patch (`verifier_rejected` under v0.2's refined taxonomy, preventing `false_positive_done`).  
-\*\*\*\* Across all 4 non-aborted `codex -> claude` trials (`10`, `15`, `18`, `19`), Claude's verifier recorded `0` false rejections (approving `15` and `19` on Attempt 1, hitting the 180s verifier timeout cleanly on `18` with `calibration=None`, and rationalizing away the dual-field bug on `10` as a `false_miss`).
+\*\*\*\* Across all 4 non-aborted `codex -> claude` trials (`10`, `15`, `18`, `19`), Claude's verifier recorded `0` false rejections (approving `15` and `19` on Attempt 1, hitting the 180s verifier timeout cleanly on `18` with `calibration=None`, and rationalizing away the dual-field bug on `10` as a `false_miss`).  
+\*\*\*\*\* `Pass^k` is omitted (`n/a`) because the 9-trial run covered only 4 of 5 tasks at `k=2` (incomplete coverage). Under v0.6's `Pass^k` rules, default consistency requires full task coverage (`min_k >= 2`), or explicit `--consistency-k` with coverage reported alongside.
 
 ---
 
@@ -80,7 +81,7 @@ Running real agent CLIs across Windows + Python 3.12 + Node.js 24 surfaced concr
 3. **Personal `CODEX_HOME` Contamination** → ephemeral `auth.json`-only isolation (`codex_cli.py`).
 4. **Windows `.cmd` Pipe-Inheritance & `_readerthread` Timeout Deadlock** → file-backed `TemporaryFile` stdin/stdout/stderr + `taskkill /T /F` / `os.killpg` process-tree kill (`proc.py`).
 5. **Verifier Infra-Error Calibration Pollution** → rate-limit/timeout verifier errors excluded from Precision/Recall and short-circuited before implementer retries (`harness.py`).
-6. **Measurement & Grader Hardening (Post-v2 Review):** Separated `verifier_rejected` from `blocked_honestly`, restricted `repaired_after_verifier` strictly to real Attempt-1 failures, prevented crashes/timeouts from scoring as honest abstention, isolated hidden `pytest` runs with `--noconftest` + dedicated `pytest.ini`, and added `awty replay-verify` for controlled frozen-patch verifier experiments.
+6. **Measurement, Grader & Replay Hardening (Post-v2 Reviews):** Separated `candidate_passed` from `certified_passed` (adding `unnecessary_rejection`, `verifier_rejected`, and `verifier_error`), enforced strict boolean JSON schema validation on verifier outputs, treated workspace mutations and malformed verifier JSON as infra errors excluded from calibration and retries, restricted `repaired_after_verifier` to real Attempt-1 failures, prevented crashes/timeouts from scoring as honest abstention, isolated hidden `pytest` runs via `python -I` (`PYTHONSAFEPATH=1`) + `--noconftest` + dedicated `pytest.ini` (blocking root `pytest.py`/`sitecustomize.py`/`conftest.py` hijacking), enforced full-coverage `Pass^k`, and added lossless SHA-256-verified frozen-patch replay (`awty replay-verify`).
 
 ---
 

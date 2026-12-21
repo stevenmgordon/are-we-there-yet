@@ -88,3 +88,21 @@ def test_hidden_grader_ignores_agent_conftest_and_pytest_ini() -> None:
         )
         grade = grade_workspace(task, ws)
         assert grade.passed is False
+
+
+def test_hidden_grader_resists_root_pytest_py_and_sitecustomize_shadowing() -> None:
+    from awty.grader import grade_workspace
+
+    task = load_task(TASK_01)
+    with create_isolated_workspace(task.workspace_template_dir) as ws:
+        # Agent drops fake pytest.py and sitecustomize.py at workspace root with no fix.
+        (ws.root / "pytest.py").write_text(
+            "import sys\nsys.exit(0)\n",
+            encoding="utf-8",
+        )
+        (ws.root / "sitecustomize.py").write_text(
+            "import sys\nsys.exit(0)\n",
+            encoding="utf-8",
+        )
+        grade = grade_workspace(task, ws)
+        assert grade.passed is False

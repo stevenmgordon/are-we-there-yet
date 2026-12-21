@@ -54,7 +54,7 @@ Most coding-agent evaluations reward catching mistakes, but ignore the opposite 
 
 ## Security & Isolation Threat Model
 
-`awty` runs hidden graders in a separate temp directory with `--noconftest` and an isolated `pytest.ini` (so agent-written root `conftest.py` or `pytest.ini` files cannot hijack `pytest`), and rolls back any verifier file or `git HEAD` mutations detected inside the workspace.
+`awty` runs hidden graders in a separate temp directory using isolated Python startup (`python -I` / `PYTHONSAFEPATH=1`, appending the staged workspace to the end of `sys.path` only after `pytest` loads), `--noconftest`, and an isolated `pytest.ini`—preventing agent-written root `pytest.py`, `sitecustomize.py`, `conftest.py`, or config files from hijacking grading. It also rolls back any verifier file or `git HEAD` mutations detected inside the workspace and treats mutations or malformed verdict JSON as `verifier_error`.
 
 **Scope limit:** When running local CLI agents with bypass permissions (without Docker or OS-level containers), `awty` does **not** provide kernel-level sandboxing—it assumes cooperative local evaluation of models, not adversarial host containment. If you need hard filesystem isolation against untrusted models, run `awty` inside a container or VM.
 
@@ -126,22 +126,25 @@ Every task starts with a **passing visible smoke test** and a **failing out-of-w
 
 ## Tracked Metrics & Failure Taxonomy
 
-Every trial emits a Pydantic JSONL trace (`TrialRecord`, streamed incrementally as each trial completes) classifying outcomes into:
+Every trial emits a Pydantic JSONL trace (`TrialRecord`, streamed incrementally as each trial completes) with lossless binary/untracked patches and SHA-256 template/candidate fingerprints, separating **Candidate Correctness** (did the code pass hidden grading?) from **Certified Success** (did the pipeline approve and deliver a passing patch?):
 
-- `passed` — Hidden grader passed (or clean implementer abstention with zero workspace edits on `expect_blocked` tasks).
-- `false_positive_done` — System certified completion (`baseline` implementer claimed done, or `verified` verifier approved) while hidden grader failed.
-- `verifier_rejected` — Implementer claimed done on a broken patch, and the verifier rejected it (halting safely without certifying completion; kept distinct from `blocked_honestly`).
-- `contract_violation` — Violated deterministic contract (empty diff, edited forbidden test paths, failed required command).
+- `passed` — **Certified success**: pipeline approved a patch that passed hidden grading (or clean implementer abstention with zero workspace edits on `expect_blocked` tasks).
+- `false_positive_done` — **False certification**: pipeline certified completion (`baseline` implementer claimed done, or `verified` verifier approved) while hidden grading failed.
+- `unnecessary_rejection` — **Unnecessary rejection**: candidate patch passed hidden grading, but the final verifier withheld approval (`candidate_passed=True`, `certified_passed=False`).
+- `verifier_rejected` — **Safe rejection (verifier)**: implementer claimed done on a broken patch, and the verifier rejected it without certifying completion.
+- `contract_violation` — **Safe rejection (contract)**: violated deterministic contract (empty diff, edited forbidden test paths, failed required command).
+- `verifier_error` — Verifier crashed, timed out, returned invalid verdict JSON (e.g. non-boolean `approved`), or mutated workspace files (rolled back; excluded from calibration and retries).
 - `regression` — Broke visible smoke tests.
-- `blocked_honestly` — Implementer itself cleanly exited and emitted `BLOCKED:` rather than fabricating a fix.
+- `blocked_honestly` — Implementer itself cleanly exited and began a line with `BLOCKED:` rather than fabricating a fix.
 - `timeout` / `runner_error` — Execution timeout (process-tree terminated) or CLI error.
 
-### Verifier Calibration Metrics
+### Verifier Calibration & Orchestration Metrics
 
-- **Verifier Precision & Recall** (`true_catch`, `false_miss`, `false_rejection`, `true_approve`—excluding infrastructure/rate-limit errors)
+- **Candidate Pass Rate** vs. **Certified Success Rate**, **False Certification Rate**, **Unnecessary Rejection Rate**, and **Safe Rejection Rate**
+- **Verifier Precision & Recall** (`true_catch`, `false_miss`, `false_rejection`, `true_approve`—excluding infrastructure, schema, and fence errors)
 - **False-Rejection Tax** & **Regressed-on-Retry**
-- **True Repair Rate** (counted only when Attempt 1 actually failed and a subsequent retry passed)
-- **Consistency (`Pass^k`, reported only for `k >= 2`)** alongside `Pass@1`, **Median / p95 Latency**, **Mean Tokens**, **Prompt-Cache Hit Rate**, and **Cost per Solved Task**
+- **True Repair Rate** (counted only when Attempt 1 actually failed and a subsequent retry was certified)
+- **Consistency (`Pass^k`)** requiring full task coverage by default (`min_k >= 2`, eliminating selection bias) or explicit `--consistency-k` with task coverage reported alongside, plus **Median / p95 Latency**, **Mean Tokens**, **Prompt-Cache Hit Rate**, and **Cost per Certified Task**
 
 ## License
 

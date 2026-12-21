@@ -28,8 +28,25 @@ def _percentile(values: list[float], pct: float) -> float:
     return round(ordered[lower] * (1.0 - weight) + ordered[upper] * weight, 3)
 
 
-def summarize_trials(trials: list[TrialRecord]) -> list[ModeMetrics]:
-    """Compute per-(adapter, model, verifier, mode) reliability, verifier calibration, and cost/latency metrics."""
+def summarize_trials(
+    trials: list[TrialRecord],
+    *,
+    target_k: int | None = None,
+) -> list[ModeMetrics]:
+    """Compute per-(adapter, model, verifier, mode) reliability, verifier calibration, and cost/latency metrics.
+
+    Separates:
+    - Candidate correctness (`candidate_pass_rate`): final patch satisfied hidden grading.
+    - Certified success (`certified_pass_rate` / `pass_rate`): pipeline approved a correct patch
+      (or cleanly abstained on `expect_blocked` tasks).
+    - False certification (`false_positive_rate`): pipeline approved an incorrect patch.
+    - Unnecessary rejection (`unnecessary_rejection_rate`): pipeline withheld a correct patch.
+    - Safe rejection (`safe_rejection_rate`): pipeline withheld an incorrect patch.
+
+    For `Pass^k`, if `target_k` is omitted, only reports consistency when EVERY task in the slice
+    has at least `k >= 2` trials (`min_k`), eliminating partial-run selection bias. When `target_k`
+    is explicitly specified (`>= 2`), coverage (`covered / total_tasks`) is reported alongside it.
+    """
     grouped: dict[tuple[str, str | None, str | None, str | None, RunMode], list[TrialRecord]] = (
         defaultdict(list)
     )
@@ -47,35 +64,73 @@ def summarize_trials(trials: list[TrialRecord]) -> list[ModeMetrics]:
         key=lambda kv: (kv[0][0], kv[0][1] or "", kv[0][2] or "", kv[0][3] or "", kv[0][4].value),
     ):
         n = len(group)
-        passed = sum(1 for t in group if t.grade.passed)
+        candidate_passed = sum(
+            1
+            for t in group
+            if (t.candidate_passed if t.candidate_passed is not None else t.grade.passed)
+        )
+        certified_passed = sum(
+            1
+            for t in group
+            if (
+                t.certified_passed
+                if t.certified_passed is not None
+                else t.failure_class == FailureClass.PASSED
+            )
+        )
         false_positives = sum(
             1 for t in group if t.failure_class == FailureClass.FALSE_POSITIVE_DONE
+        )
+        unnecessary_rejections = sum(
+            1 for t in group if t.failure_class == FailureClass.UNNECESSARY_REJECTION
         )
         verifier_rejected = sum(
             1 for t in group if t.failure_class == FailureClass.VERIFIER_REJECTED
         )
+        verifier_errors = sum(1 for t in group if t.failure_class == FailureClass.VERIFIER_ERROR)
         contract_violations = sum(
             1 for t in group if t.failure_class == FailureClass.CONTRACT_VIOLATION
         )
+        safe_rejections = verifier_rejected + contract_violations
         contract_catches = sum(1 for t in group if t.contract_caught_issue)
         repaired = sum(1 for t in group if t.repaired_after_verifier)
         regressed_fp = sum(1 for t in group if t.regressed_after_false_rejection)
 
-        # pass^k consistency: ONLY defined when tasks have >= 2 trials (evaluated at max common k).
+        # Pass^k consistency over certified successes without silent selection bias.
         by_task: dict[str, list[bool]] = defaultdict(list)
         for t in group:
-            by_task[t.task_id].append(t.grade.passed)
-        max_k = max((len(v) for v in by_task.values()), default=0)
-        if max_k >= 2:
-            eligible = [outcomes[:max_k] for outcomes in by_task.values() if len(outcomes) >= max_k]
-            tasks_all_passed = sum(1 for outcomes in eligible if all(outcomes))
-            pass_all_k_rate: float | None = (
-                round(tasks_all_passed / len(eligible), 4) if eligible else None
+            is_cert = (
+                t.certified_passed
+                if t.certified_passed is not None
+                else t.failure_class == FailureClass.PASSED
             )
-            consistency_k: int | None = max_k
-        else:
-            pass_all_k_rate = None
-            consistency_k = None
+            by_task[t.task_id].append(is_cert)
+
+        total_tasks = len(by_task)
+        pass_all_k_rate: float | None = None
+        consistency_k: int | None = None
+        covered_tasks = 0
+
+        if target_k is not None:
+            if target_k >= 2 and total_tasks > 0:
+                eligible = [
+                    outcomes[:target_k]
+                    for outcomes in by_task.values()
+                    if len(outcomes) >= target_k
+                ]
+                covered_tasks = len(eligible)
+                if eligible:
+                    tasks_all_passed = sum(1 for outcomes in eligible if all(outcomes))
+                    pass_all_k_rate = round(tasks_all_passed / len(eligible), 4)
+                    consistency_k = target_k
+        elif total_tasks > 0:
+            common_k = min(len(v) for v in by_task.values())
+            if common_k >= 2:
+                eligible = [outcomes[:common_k] for outcomes in by_task.values()]
+                tasks_all_passed = sum(1 for outcomes in eligible if all(outcomes))
+                pass_all_k_rate = round(tasks_all_passed / len(eligible), 4)
+                consistency_k = common_k
+                covered_tasks = total_tasks
 
         # Verifier confusion matrix across all shadow-graded verifier decisions.
         tp = fp = fn = 0
@@ -113,9 +168,16 @@ def summarize_trials(trials: list[TrialRecord]) -> list[ModeMetrics]:
         cache_denom = total_input + total_cache_read
         cache_hit = round(total_cache_read / cache_denom, 4) if cache_denom > 0 else 0.0
 
-        cost_per_solved = round(total_cost / passed, 4) if passed > 0 and total_cost > 0.0 else None
+        cost_per_certified = (
+            round(total_cost / certified_passed, 4)
+            if certified_passed > 0 and total_cost > 0.0
+            else None
+        )
 
         breakdown = Counter(t.failure_class.value for t in group)
+
+        certified_rate = round(certified_passed / n, 4) if n > 0 else 0.0
+        candidate_rate = round(candidate_passed / n, 4) if n > 0 else 0.0
 
         summaries.append(
             ModeMetrics(
@@ -125,13 +187,24 @@ def summarize_trials(trials: list[TrialRecord]) -> list[ModeMetrics]:
                 verifier_model=verifier_model,
                 mode=mode,
                 trials=n,
-                passed=passed,
-                pass_rate=round(passed / n, 4) if n > 0 else 0.0,
+                passed=certified_passed,
+                pass_rate=certified_rate,
+                candidate_passed=candidate_passed,
+                candidate_pass_rate=candidate_rate,
+                certified_passed=certified_passed,
+                certified_pass_rate=certified_rate,
                 pass_all_k_rate=pass_all_k_rate,
                 consistency_k=consistency_k,
+                pass_all_k_tasks_covered=covered_tasks,
+                pass_all_k_tasks_total=total_tasks,
                 false_positives=false_positives,
                 false_positive_rate=round(false_positives / n, 4) if n > 0 else 0.0,
+                unnecessary_rejections=unnecessary_rejections,
+                unnecessary_rejection_rate=round(unnecessary_rejections / n, 4) if n > 0 else 0.0,
+                safe_rejections=safe_rejections,
+                safe_rejection_rate=round(safe_rejections / n, 4) if n > 0 else 0.0,
                 verifier_rejected=verifier_rejected,
+                verifier_errors=verifier_errors,
                 contract_violations=contract_violations,
                 contract_catches=contract_catches,
                 verifier_catches=verifier_true_catches,
@@ -149,7 +222,8 @@ def summarize_trials(trials: list[TrialRecord]) -> list[ModeMetrics]:
                 mean_tokens_per_trial=round(total_tokens / n, 1) if n > 0 else 0.0,
                 cache_hit_rate=cache_hit,
                 total_cost_usd=total_cost,
-                cost_per_solved_usd=cost_per_solved,
+                cost_per_solved_usd=cost_per_certified,
+                cost_per_certified_usd=cost_per_certified,
                 failure_breakdown=dict(sorted(breakdown.items())),
             )
         )
@@ -159,9 +233,13 @@ def summarize_trials(trials: list[TrialRecord]) -> list[ModeMetrics]:
 
 def summarize_replay_verdicts(records: list[ReplayVerdictRecord]) -> dict[str, object]:
     """Compute verifier calibration summary over frozen-patch replay verdicts."""
-    tp = fp = fn = tn = infra = 0
+    tp = fp = fn = tn = infra = recon_errors = fp_verified = 0
     for rec in records:
-        if rec.verifier_calibration == VerifierCalibrationClass.TRUE_CATCH:
+        if rec.fingerprint_verified:
+            fp_verified += 1
+        if rec.verdict is None:
+            recon_errors += 1
+        elif rec.verifier_calibration == VerifierCalibrationClass.TRUE_CATCH:
             tp += 1
         elif rec.verifier_calibration == VerifierCalibrationClass.FALSE_REJECTION:
             fp += 1
@@ -180,11 +258,13 @@ def summarize_replay_verdicts(records: list[ReplayVerdictRecord]) -> dict[str, o
 
     return {
         "total": len(records),
+        "fingerprint_verified": fp_verified,
         "true_catch": tp,
         "false_rejection": fp,
         "false_miss": fn,
         "true_approve": tn,
         "infra_errors": infra,
+        "reconstruction_errors": recon_errors,
         "precision": precision,
         "recall": recall,
         "false_rejection_rate": false_rejection_rate,

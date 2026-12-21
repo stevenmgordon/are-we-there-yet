@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import shutil
 import subprocess
@@ -21,6 +22,17 @@ def _run_git(cwd: Path, args: list[str], *, input_text: str | None = None) -> st
         text=True,
         encoding="utf-8",
         errors="replace",
+        check=True,
+    )
+    return proc.stdout
+
+
+def _run_git_bytes(cwd: Path, args: list[str], *, input_bytes: bytes | None = None) -> bytes:
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        input=input_bytes,
+        capture_output=True,
         check=True,
     )
     return proc.stdout
@@ -85,21 +97,63 @@ class IsolatedWorkspace:
             return 0
         return len(text.splitlines())
 
-    def fingerprint(self) -> dict[str, str]:
-        """Compute SHA-256 hashes of all non-ephemeral workspace files plus git HEAD.
-
-        Used to verify read-only integrity around verifier invocations.
-        """
-        hashes: dict[str, str] = {"__git_head__": self.current_head()}
+    def file_fingerprint(self) -> dict[str, str]:
+        """Compute SHA-256 hashes of all non-ephemeral workspace files (excluding git HEAD)."""
+        hashes: dict[str, str] = {}
         for path in sorted(self.root.rglob("*")):
             if not path.is_file():
                 continue
             rel = path.relative_to(self.root).as_posix()
             if rel.startswith(".git/") or _is_ephemeral_path(rel):
                 continue
-            digest = hashlib.sha256(path.read_bytes()).hexdigest()
-            hashes[rel] = digest
+            hashes[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
         return hashes
+
+    def fingerprint(self) -> dict[str, str]:
+        """Compute SHA-256 hashes of all non-ephemeral workspace files plus git HEAD.
+
+        Used to verify read-only integrity around verifier invocations.
+        """
+        hashes = self.file_fingerprint()
+        hashes["__git_head__"] = self.current_head()
+        return hashes
+
+    def capture_lossless_patch(self) -> tuple[str, dict[str, str]]:
+        """Capture exact byte-level tracked git binary patch (base64) and untracked files (base64)."""
+        raw_patch = _run_git_bytes(self.root, ["diff", "--binary", self.baseline_sha])
+        tracked_patch_b64 = base64.b64encode(raw_patch).decode("ascii")
+
+        untracked_b64: dict[str, str] = {}
+        untracked = _run_git(self.root, ["ls-files", "--others", "--exclude-standard"]).splitlines()
+        for rel in sorted(untracked):
+            norm = rel.strip().strip('"').replace("\\", "/")
+            if not norm or _is_ephemeral_path(norm):
+                continue
+            file_path = self.root / norm
+            if file_path.is_file():
+                untracked_b64[norm] = base64.b64encode(file_path.read_bytes()).decode("ascii")
+        return tracked_patch_b64, untracked_b64
+
+    def apply_lossless_patch(
+        self,
+        tracked_patch_b64: str,
+        untracked_files_b64: dict[str, str],
+    ) -> None:
+        """Reconstruct a workspace byte-for-byte from a lossless tracked patch and untracked files."""
+        raw_patch = (
+            base64.b64decode(tracked_patch_b64.encode("ascii")) if tracked_patch_b64 else b""
+        )
+        if raw_patch:
+            _run_git_bytes(
+                self.root,
+                ["apply", "--binary", "--whitespace=nowarn", "-"],
+                input_bytes=raw_patch,
+            )
+
+        for rel_path, b64_content in untracked_files_b64.items():
+            dest = self.root / rel_path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(base64.b64decode(b64_content.encode("ascii")))
 
     def snapshot(self) -> WorkspaceSnapshot:
         """Capture full workspace file bytes and git HEAD so mutations can be rolled back."""

@@ -10,6 +10,15 @@ from pydantic import BaseModel, Field
 from awty.models import AgentInvocationResult, AgentRole
 
 
+def is_explicit_abstention(text: str) -> bool:
+    """Return True only when a reply explicitly begins a line with `BLOCKED:`."""
+    for raw_line in text.splitlines():
+        cleaned = raw_line.strip().lstrip("-*#> `").strip()
+        if cleaned.upper().startswith("BLOCKED:"):
+            return True
+    return False
+
+
 class AgentRequest(BaseModel):
     """Normalized invocation request passed to any agent adapter."""
 

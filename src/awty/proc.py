@@ -84,6 +84,12 @@ def run_subprocess_bounded(
                 output=out,
                 stderr=err,
             ) from exc
+        finally:
+            # On POSIX, clean up any lingering background children left in the child's
+            # dedicated process group even after the parent exited normally.
+            if sys.platform != "win32":
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(proc.pid, signal.SIGKILL)
 
         stdout_file.seek(0)
         stderr_file.seek(0)

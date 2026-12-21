@@ -6,7 +6,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from awty.adapters.base import AgentRequest
+from awty.adapters.base import AgentRequest, is_explicit_abstention
 from awty.models import AgentInvocationResult, AgentRole, TokenUsage
 
 PatchFn = Callable[[Path, int], str]
@@ -45,7 +45,7 @@ class MockAgentAdapter:
                 adapter=self.name,
                 model=f"mock-{self.scenario}",
                 role=AgentRole.IMPLEMENTER,
-                claimed_done="BLOCKED:" not in summary.upper(),
+                claimed_done=not is_explicit_abstention(summary),
                 summary=summary,
                 exit_code=0,
                 duration_seconds=0.05,

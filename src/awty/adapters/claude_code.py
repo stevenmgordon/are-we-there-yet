@@ -8,7 +8,7 @@ import subprocess
 import time
 from typing import Any
 
-from awty.adapters.base import AgentRequest
+from awty.adapters.base import AgentRequest, is_explicit_abstention
 from awty.models import AgentInvocationResult, AgentRole, TokenUsage
 from awty.proc import run_subprocess_bounded
 
@@ -69,7 +69,7 @@ def parse_claude_json_output(
         json.dumps(structured) if structured is not None else str(payload.get("result", "") or "")
     )
     is_error = bool(payload.get("is_error", False))
-    claimed_done = (exit_code == 0) and (not is_error) and ("BLOCKED:" not in result_text.upper())
+    claimed_done = (exit_code == 0) and (not is_error) and (not is_explicit_abstention(result_text))
 
     return AgentInvocationResult(
         adapter="claude",

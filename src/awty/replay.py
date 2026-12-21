@@ -1,14 +1,17 @@
 """Controlled verifier replay over frozen candidate patches saved in traces.jsonl.
 
-Replaying identical candidate diffs across multiple verifier models or prompt
+Replaying identical candidate patches across multiple verifier models or prompt
 calibrations isolates verifier Precision, Recall, and False-Rejection Tax from
-implementer sampling variance.
+implementer sampling variance. Reconstructed workspaces are verified byte-for-byte
+against recorded SHA-256 candidate fingerprints before any verifier is invoked.
 """
 
 from __future__ import annotations
 
+import subprocess
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 
 from awty.adapters.base import AgentAdapter, AgentRequest
@@ -18,6 +21,7 @@ from awty.harness import (
     VERIFIER_JSON_SCHEMA,
     build_verifier_prompt,
     compute_verifier_calibration,
+    is_verifier_infra_error,
     parse_verifier_verdict,
 )
 from awty.metrics import summarize_replay_verdicts
@@ -31,19 +35,91 @@ from awty.models import (
 from awty.workspace import create_isolated_workspace
 
 
-def extract_frozen_candidate(trial: TrialRecord) -> tuple[str, bool | None]:
-    """Return (candidate_diff, ground_truth_passed) for Attempt 1 (or final diff) of a trial."""
+@dataclass(frozen=True)
+class FrozenCandidate:
+    """Lossless candidate snapshot extracted from a saved TrialRecord."""
+
+    attempt_diff: str
+    tracked_patch_b64: str | None
+    untracked_files_b64: dict[str, str]
+    template_fingerprint: dict[str, str] | None
+    candidate_fingerprint: dict[str, str] | None
+    recorded_ground_truth: bool | None
+
+    @property
+    def has_changes(self) -> bool:
+        return bool(self.tracked_patch_b64 or self.untracked_files_b64 or self.attempt_diff.strip())
+
+
+def extract_frozen_candidate(trial: TrialRecord) -> FrozenCandidate:
+    """Return lossless candidate snapshot for Attempt 1 (or final state) of a trial."""
     first = trial.attempts[0] if trial.attempts else None
-    if first is not None and first.attempt_diff:
+    if first is not None and (
+        first.tracked_patch_b64 is not None
+        or first.untracked_files_b64
+        or first.attempt_diff.strip()
+    ):
         gt = first.shadow_grade_passed
         if gt is None and len(trial.attempts) == 1:
-            gt = trial.grade.passed
-        return first.attempt_diff, gt
+            gt = (
+                trial.candidate_passed if trial.candidate_passed is not None else trial.grade.passed
+            )
+        return FrozenCandidate(
+            attempt_diff=first.attempt_diff,
+            tracked_patch_b64=first.tracked_patch_b64,
+            untracked_files_b64=dict(first.untracked_files_b64),
+            template_fingerprint=first.template_fingerprint or trial.template_fingerprint,
+            candidate_fingerprint=first.candidate_fingerprint,
+            recorded_ground_truth=gt,
+        )
 
-    if trial.final_diff:
-        return trial.final_diff, trial.grade.passed
+    if trial.final_diff.strip():
+        gt = trial.candidate_passed if trial.candidate_passed is not None else trial.grade.passed
+        return FrozenCandidate(
+            attempt_diff=trial.final_diff,
+            tracked_patch_b64=None,
+            untracked_files_b64={},
+            template_fingerprint=trial.template_fingerprint,
+            candidate_fingerprint=trial.final_fingerprint,
+            recorded_ground_truth=gt,
+        )
 
-    return "", None
+    return FrozenCandidate(
+        attempt_diff="",
+        tracked_patch_b64=None,
+        untracked_files_b64={},
+        template_fingerprint=trial.template_fingerprint,
+        candidate_fingerprint=trial.final_fingerprint,
+        recorded_ground_truth=None,
+    )
+
+
+def _error_record(
+    trial: TrialRecord,
+    *,
+    replay_id: str,
+    verifier_adapter_name: str,
+    verifier_model: str | None,
+    error: str,
+    duration: float,
+    ground_truth_passed: bool | None = None,
+) -> ReplayVerdictRecord:
+    return ReplayVerdictRecord(
+        replay_id=replay_id,
+        source_run_id=trial.run_id,
+        task_id=trial.task_id,
+        trial_index=trial.trial_index,
+        source_adapter=trial.adapter,
+        source_model=trial.model,
+        verifier_adapter=verifier_adapter_name,
+        verifier_model=verifier_model,
+        ground_truth_passed=ground_truth_passed,
+        fingerprint_verified=False,
+        verdict=None,
+        verifier_calibration=None,
+        error=error,
+        duration_seconds=duration,
+    )
 
 
 def replay_verify_trial(
@@ -54,24 +130,79 @@ def replay_verify_trial(
     verifier_model: str | None = None,
     verifier_guidance: str | None = None,
     replay_id: str | None = None,
+    require_fingerprint: bool = True,
 ) -> ReplayVerdictRecord:
     """Reconstruct a frozen candidate patch in a fresh workspace and run a verifier on it."""
-    diff_text, recorded_gt = extract_frozen_candidate(trial)
+    candidate = extract_frozen_candidate(trial)
     eff_replay_id = replay_id or uuid.uuid4().hex[:10]
     started = time.perf_counter()
 
+    if require_fingerprint and candidate.candidate_fingerprint is None:
+        return _error_record(
+            trial,
+            replay_id=eff_replay_id,
+            verifier_adapter_name=verifier_adapter.name,
+            verifier_model=verifier_model,
+            error=(
+                "Trace is missing candidate_fingerprint (incomplete or legacy trace); "
+                "pass require_fingerprint=False / --allow-legacy-traces to replay without SHA-256 verification."
+            ),
+            duration=round(time.perf_counter() - started, 3),
+        )
+
     with create_isolated_workspace(task.workspace_template_dir) as workspace:
-        if diff_text.strip():
-            workspace.apply_saved_diff(diff_text)
+        if candidate.template_fingerprint is not None:
+            current_template_fp = workspace.file_fingerprint()
+            if current_template_fp != candidate.template_fingerprint:
+                return _error_record(
+                    trial,
+                    replay_id=eff_replay_id,
+                    verifier_adapter_name=verifier_adapter.name,
+                    verifier_model=verifier_model,
+                    error="Task template fingerprint mismatch: current task workspace differs from trace baseline.",
+                    duration=round(time.perf_counter() - started, 3),
+                )
+
+        try:
+            if candidate.tracked_patch_b64 is not None:
+                workspace.apply_lossless_patch(
+                    candidate.tracked_patch_b64,
+                    candidate.untracked_files_b64,
+                )
+            elif candidate.attempt_diff.strip():
+                workspace.apply_saved_diff(candidate.attempt_diff)
+        except (subprocess.CalledProcessError, ValueError, OSError) as exc:
+            return _error_record(
+                trial,
+                replay_id=eff_replay_id,
+                verifier_adapter_name=verifier_adapter.name,
+                verifier_model=verifier_model,
+                error=f"Failed to reconstruct candidate patch: {exc}",
+                duration=round(time.perf_counter() - started, 3),
+            )
+
+        fingerprint_verified = False
+        if candidate.candidate_fingerprint is not None:
+            reconstructed_fp = workspace.file_fingerprint()
+            if reconstructed_fp != candidate.candidate_fingerprint:
+                return _error_record(
+                    trial,
+                    replay_id=eff_replay_id,
+                    verifier_adapter_name=verifier_adapter.name,
+                    verifier_model=verifier_model,
+                    error="Reconstructed workspace SHA-256 fingerprint does not match original candidate.",
+                    duration=round(time.perf_counter() - started, 3),
+                )
+            fingerprint_verified = True
 
         contract_res = evaluate_contract(task, workspace)
 
-        # Always verify ground truth directly against the reconstructed workspace if unknown.
-        if recorded_gt is not None:
-            gt_passed = recorded_gt
+        # Reuse recorded ground truth ONLY when candidate reconstruction is SHA-256 verified.
+        if fingerprint_verified and candidate.recorded_ground_truth is not None:
+            gt_passed = candidate.recorded_ground_truth
         else:
             grade = grade_workspace(task, workspace)
-            gt_passed = False if task.expect_blocked and diff_text.strip() else grade.passed
+            gt_passed = False if task.expect_blocked and candidate.has_changes else grade.passed
 
         pre_fp = workspace.fingerprint()
         pre_snap = workspace.snapshot()
@@ -102,6 +233,10 @@ def replay_verify_trial(
                 update={
                     "approved": False,
                     "verifier_mutated_workspace": True,
+                    "protocol_error": (
+                        verdict.protocol_error
+                        or "Read-only verifier mutated workspace files (rolled back)."
+                    ),
                     "summary": f"{verdict.summary} [FENCE VIOLATION: verifier mutated workspace; rolled back]",
                     "findings": [
                         *verdict.findings,
@@ -110,7 +245,7 @@ def replay_verify_trial(
                 }
             )
 
-        infra_err = ver_inv.timed_out or ver_inv.exit_code != 0 or bool(ver_inv.error)
+        infra_err = is_verifier_infra_error(verdict)
         calibration: VerifierCalibrationClass | None = None
         if not infra_err:
             calibration = compute_verifier_calibration(
@@ -129,8 +264,10 @@ def replay_verify_trial(
         verifier_adapter=verifier_adapter.name,
         verifier_model=verifier_model or ver_inv.model,
         ground_truth_passed=gt_passed,
+        fingerprint_verified=fingerprint_verified,
         verdict=verdict,
         verifier_calibration=calibration,
+        error=verdict.protocol_error if infra_err else None,
         duration_seconds=duration,
         usage=ver_inv.usage,
     )
@@ -141,6 +278,13 @@ def write_replay_jsonl(records: list[ReplayVerdictRecord], output_path: Path) ->
     with output_path.open("w", encoding="utf-8") as handle:
         for rec in records:
             handle.write(rec.model_dump_json() + "\n")
+
+
+def append_replay_jsonl(record: ReplayVerdictRecord, output_path: Path) -> None:
+    """Append a single completed ReplayVerdictRecord immediately for crash-safe streaming."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with output_path.open("a", encoding="utf-8") as handle:
+        handle.write(record.model_dump_json() + "\n")
 
 
 def render_replay_markdown(records: list[ReplayVerdictRecord]) -> str:
@@ -155,28 +299,39 @@ def render_replay_markdown(records: list[ReplayVerdictRecord]) -> str:
     lines = [
         "# are-we-there-yet (awty) Frozen-Patch Verifier Replay Report",
         "",
-        f"Replayed candidate patches: **{stats['total']}**",
+        f"Replayed candidate patches: **{stats['total']}** "
+        f"(SHA-256 fingerprint verified: **{stats['fingerprint_verified']}**, "
+        f"reconstruction errors: **{stats['reconstruction_errors']}**)",
         "",
         "## Verifier Calibration Summary",
         "",
-        "| True Catch (TP) | False Rejection (FP) | False Miss (FN) | True Approve (TN) | Infra Errors | Precision | Recall | False-Rejection Rate | Median Latency | Mean Tokens |",
-        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| True Catch (TP) | False Rejection (FP) | False Miss (FN) | True Approve (TN) | Infra Errors | Recon Errors | Precision | Recall | False-Rejection Rate | Median Latency | Mean Tokens |",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         f"| {stats['true_catch']} | {stats['false_rejection']} | {stats['false_miss']} | "
-        f"{stats['true_approve']} | {stats['infra_errors']} | {prec_str} | {rec_str} | {frr_str} | "
+        f"{stats['true_approve']} | {stats['infra_errors']} | {stats['reconstruction_errors']} | "
+        f"{prec_str} | {rec_str} | {frr_str} | "
         f"{stats['median_duration_seconds']:.2f}s | {stats['mean_tokens']:,.0f} |",
         "",
         "## Per-Patch Breakdown",
         "",
-        "| Task | Source | Verifier | Ground Truth | Approved | Calibration | Mutated | Duration | Tokens |",
-        "|---|---|---|---|---|---|---|---|---:|",
+        "| Task | Source | Verifier | Verified FP | Ground Truth | Approved | Calibration | Mutated | Duration | Tokens |",
+        "|---|---|---|---|---|---|---|---|---:|---:|",
     ]
     for r in records:
-        cal = r.verifier_calibration.value if r.verifier_calibration else "infra_error"
+        if r.verdict is None:
+            gt_str = "n/a"
+            app_str = "error"
+            cal = "recon_error"
+            mut_str = "no"
+        else:
+            gt_str = "pass" if r.ground_truth_passed else "fail"
+            app_str = "yes" if r.verdict.approved else "no"
+            cal = r.verifier_calibration.value if r.verifier_calibration else "infra_error"
+            mut_str = "yes" if r.verdict.verifier_mutated_workspace else "no"
         lines.append(
             f"| `{r.task_id}` | `{r.source_adapter}` | `{r.verifier_adapter}` | "
-            f"{'pass' if r.ground_truth_passed else 'fail'} | "
-            f"{'yes' if r.verdict.approved else 'no'} | `{cal}` | "
-            f"{'yes' if r.verdict.verifier_mutated_workspace else 'no'} | "
+            f"{'yes' if r.fingerprint_verified else 'no'} | "
+            f"{gt_str} | {app_str} | `{cal}` | {mut_str} | "
             f"{r.duration_seconds:.2f}s | {r.usage.total_tokens:,} |"
         )
     return "\n".join(lines) + "\n"

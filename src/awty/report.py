@@ -101,9 +101,14 @@ def render_svg_chart(summaries: list[ModeMetrics]) -> str:
     return "\n".join(parts) + "\n"
 
 
-def render_markdown_report(trials: list[TrialRecord], *, chart_filename: str | None = None) -> str:
+def render_markdown_report(
+    trials: list[TrialRecord],
+    *,
+    chart_filename: str | None = None,
+    target_k: int | None = None,
+) -> str:
     """Render a reproducible Markdown report summarizing all trials."""
-    summaries = summarize_trials(trials)
+    summaries = summarize_trials(trials, target_k=target_k)
     lines = [
         "# are-we-there-yet (awty) Evaluation Report",
         "",
@@ -118,19 +123,21 @@ def render_markdown_report(trials: list[TrialRecord], *, chart_filename: str | N
         [
             "## Mode Comparison",
             "",
-            "| Adapter | Mode | Trials | Pass@1 | Pass^k | False-Positive | Verifier Precision | Verifier Recall | False Rejections | Repair Rate | Median Latency | Mean Tokens | Cache Hit | Cost / Solved |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Adapter | Mode | Trials | Certified Success | Candidate Pass | Pass^k | False Cert | Unnec. Rej | Safe Rej | Verifier Precision | Verifier Recall | False Rejections | Repair Rate | Median Latency | Mean Tokens | Cache Hit | Cost / Certified |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
 
     for s in summaries:
-        cost_str = f"${s.cost_per_solved_usd:.4f}" if s.cost_per_solved_usd is not None else "n/a"
+        cost_str = (
+            f"${s.cost_per_certified_usd:.4f}" if s.cost_per_certified_usd is not None else "n/a"
+        )
         prec_str = (
             f"{s.verifier_precision * 100:.1f}%" if s.verifier_precision is not None else "n/a"
         )
         rec_str = f"{s.verifier_recall * 100:.1f}%" if s.verifier_recall is not None else "n/a"
         pass_k_str = (
-            f"{s.pass_all_k_rate * 100:.1f}% (k={s.consistency_k})"
+            f"{s.pass_all_k_rate * 100:.1f}% (k={s.consistency_k}, {s.pass_all_k_tasks_covered}/{s.pass_all_k_tasks_total})"
             if s.pass_all_k_rate is not None
             else "n/a"
         )
@@ -148,9 +155,12 @@ def render_markdown_report(trials: list[TrialRecord], *, chart_filename: str | N
         )
         lines.append(
             f"| `{adapter_label}` | `{s.mode.value}` | {s.trials} | "
-            f"{s.pass_rate * 100:.1f}% ({s.passed}/{s.trials}) | "
+            f"{s.certified_pass_rate * 100:.1f}% ({s.certified_passed}/{s.trials}) | "
+            f"{s.candidate_pass_rate * 100:.1f}% ({s.candidate_passed}/{s.trials}) | "
             f"{pass_k_str} | "
             f"{s.false_positive_rate * 100:.1f}% ({s.false_positives}) | "
+            f"{s.unnecessary_rejection_rate * 100:.1f}% ({s.unnecessary_rejections}) | "
+            f"{s.safe_rejection_rate * 100:.1f}% ({s.safe_rejections}) | "
             f"{prec_str} | {rec_str} | {s.false_rejections} | "
             f"{repair_str} | "
             f"{s.median_duration_seconds:.2f}s | "
@@ -164,8 +174,8 @@ def render_markdown_report(trials: list[TrialRecord], *, chart_filename: str | N
             "",
             "## Per-Trial Breakdown",
             "",
-            "| Task | Adapter | Mode | Attempts | Outcome | Verifier Caught | Repaired | Duration | Tokens |",
-            "|---|---|---|---:|---|---|---|---:|---:|",
+            "| Task | Adapter | Mode | Attempts | Candidate | Certified | Outcome | Verifier Caught | Repaired | Duration | Tokens |",
+            "|---|---|---|---:|---|---|---|---|---|---:|---:|",
         ]
     )
 
@@ -177,8 +187,15 @@ def render_markdown_report(trials: list[TrialRecord], *, chart_filename: str | N
             model=t.model,
             verifier_model=t.verifier_model,
         )
+        cand_ok = t.candidate_passed if t.candidate_passed is not None else t.grade.passed
+        cert_ok = (
+            t.certified_passed
+            if t.certified_passed is not None
+            else t.failure_class.value == "passed"
+        )
         lines.append(
             f"| `{t.task_id}` | `{adapter_label}` | `{t.mode.value}` | {len(t.attempts)} | "
+            f"{'pass' if cand_ok else 'fail'} | {'yes' if cert_ok else 'no'} | "
             f"`{t.failure_class.value}` | {'yes' if t.verifier_caught_issue else 'no'} | "
             f"{'yes' if t.repaired_after_verifier else 'no'} | "
             f"{t.total_duration_seconds:.2f}s | {t.total_usage.total_tokens:,} |"

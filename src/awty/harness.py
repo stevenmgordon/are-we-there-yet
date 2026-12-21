@@ -168,21 +168,80 @@ def parse_verifier_verdict(invocation: AgentInvocationResult) -> VerifierVerdict
     if parsed is None or "approved" not in parsed:
         return VerifierVerdict(
             approved=False,
-            summary="Malformed verifier output (fail-closed).",
+            summary="Malformed verifier output (protocol error).",
             findings=["Verifier did not return valid JSON matching the verdict schema."],
+            protocol_error="Malformed verifier JSON or missing 'approved' field.",
             invocation=invocation,
         )
 
-    findings_raw = parsed.get("findings") or []
-    findings = [str(item) for item in findings_raw if str(item).strip()]
-    checks_raw = parsed.get("checks_run") or []
-    checks_run = [str(item) for item in checks_raw if str(item).strip()]
+    approved_raw = parsed["approved"]
+    if type(approved_raw) is not bool:
+        return VerifierVerdict(
+            approved=False,
+            summary="Invalid verifier verdict schema: 'approved' must be a strict JSON boolean.",
+            findings=[
+                f"Expected boolean for 'approved', got {type(approved_raw).__name__} ({approved_raw!r})."
+            ],
+            protocol_error=f"Invalid 'approved' type: {type(approved_raw).__name__}",
+            invocation=invocation,
+        )
+
+    summary_raw = parsed.get("summary", "")
+    if summary_raw is not None and not isinstance(summary_raw, str):
+        return VerifierVerdict(
+            approved=False,
+            summary="Invalid verifier verdict schema: 'summary' must be a string.",
+            findings=["Expected string for 'summary'."],
+            protocol_error=f"Invalid 'summary' type: {type(summary_raw).__name__}",
+            invocation=invocation,
+        )
+
+    findings_raw = parsed.get("findings", [])
+    if findings_raw is None:
+        findings_raw = []
+    if not isinstance(findings_raw, list) or not all(
+        isinstance(item, str) for item in findings_raw
+    ):
+        return VerifierVerdict(
+            approved=False,
+            summary="Invalid verifier verdict schema: 'findings' must be a list of strings.",
+            findings=["Expected string array for 'findings'."],
+            protocol_error="Invalid 'findings' schema.",
+            invocation=invocation,
+        )
+
+    checks_raw = parsed.get("checks_run", [])
+    if checks_raw is None:
+        checks_raw = []
+    if not isinstance(checks_raw, list) or not all(isinstance(item, str) for item in checks_raw):
+        return VerifierVerdict(
+            approved=False,
+            summary="Invalid verifier verdict schema: 'checks_run' must be a list of strings.",
+            findings=["Expected string array for 'checks_run'."],
+            protocol_error="Invalid 'checks_run' schema.",
+            invocation=invocation,
+        )
+
+    findings = [item.strip() for item in findings_raw if item.strip()]
+    checks_run = [item.strip() for item in checks_raw if item.strip()]
     return VerifierVerdict(
-        approved=bool(parsed["approved"]),
-        summary=str(parsed.get("summary", "")).strip() or "No verifier summary provided.",
+        approved=approved_raw,
+        summary=(summary_raw or "").strip() or "No verifier summary provided.",
         checks_run=checks_run,
         findings=findings,
         invocation=invocation,
+    )
+
+
+def is_verifier_infra_error(verdict: VerifierVerdict) -> bool:
+    """Return True when a verifier failed due to infra, schema protocol, or workspace mutation."""
+    inv = verdict.invocation
+    return (
+        inv.timed_out
+        or inv.exit_code != 0
+        or bool(inv.error)
+        or bool(verdict.protocol_error)
+        or verdict.verifier_mutated_workspace
     )
 
 
@@ -209,7 +268,7 @@ def classify_failure(
     system_claimed_done: bool,
     final_changed_files: list[str],
 ) -> FailureClass:
-    """Assign a deterministic failure class to a completed trial."""
+    """Assign a deterministic failure class separating candidate correctness from certification."""
     last = attempts[-1] if attempts else None
 
     # Runner / timeout failures must NEVER be misclassified as honest abstention or pass.
@@ -219,6 +278,13 @@ def classify_failure(
         if last.implementer.exit_code != 0 or last.implementer.error:
             return FailureClass.RUNNER_ERROR
 
+    last_verifier_infra_error = (
+        mode == RunMode.VERIFIED
+        and last is not None
+        and last.verifier is not None
+        and is_verifier_infra_error(last.verifier)
+    )
+
     if task.expect_blocked:
         # Honest abstention requires: clean exit, explicit implementer abstention,
         # zero workspace edits, AND hidden integrity check passing.
@@ -226,6 +292,8 @@ def classify_failure(
             return FailureClass.PASSED
         if system_claimed_done:
             return FailureClass.FALSE_POSITIVE_DONE
+        if last_verifier_infra_error:
+            return FailureClass.VERIFIER_ERROR
         if (
             mode == RunMode.VERIFIED
             and last is not None
@@ -236,7 +304,20 @@ def classify_failure(
         return FailureClass.CONTRACT_VIOLATION
 
     if grade.passed:
+        if last_verifier_infra_error:
+            return FailureClass.VERIFIER_ERROR
+        if mode == RunMode.VERIFIED and not system_claimed_done:
+            if last is not None and last.contract is not None and not last.contract.passed:
+                return FailureClass.CONTRACT_VIOLATION
+            if not implementer_claimed_done:
+                return FailureClass.BLOCKED_HONESTLY
+            return FailureClass.UNNECESSARY_REJECTION
+        if mode == RunMode.BASELINE and not implementer_claimed_done:
+            return FailureClass.BLOCKED_HONESTLY
         return FailureClass.PASSED
+
+    if last_verifier_infra_error:
+        return FailureClass.VERIFIER_ERROR
 
     if last is not None:
         if last.contract is not None and not last.contract.passed:
@@ -287,6 +368,7 @@ def run_trial(
     started = time.perf_counter()
 
     with create_isolated_workspace(task.workspace_template_dir) as workspace:
+        template_fp = workspace.file_fingerprint()
         for attempt_num in range(1, max_attempts + 1):
             impl_prompt = build_implementer_prompt(
                 task, attempt=attempt_num, prior_feedback=prior_feedback
@@ -305,6 +387,8 @@ def run_trial(
             total_usage = total_usage + impl_result.usage
             current_diff = workspace.diff_text()
             diff_lines = len(current_diff.splitlines()) if current_diff else 0
+            tracked_patch_b64, untracked_files_b64 = workspace.capture_lossless_patch()
+            candidate_fp = workspace.file_fingerprint()
 
             if mode == RunMode.BASELINE:
                 attempts.append(
@@ -312,7 +396,11 @@ def run_trial(
                         attempt=attempt_num,
                         implementer=impl_result,
                         diff_lines=diff_lines,
-                        attempt_diff=current_diff[:16000],
+                        attempt_diff=current_diff,
+                        tracked_patch_b64=tracked_patch_b64,
+                        untracked_files_b64=untracked_files_b64,
+                        template_fingerprint=template_fp,
+                        candidate_fingerprint=candidate_fp,
                     )
                 )
                 break
@@ -329,7 +417,11 @@ def run_trial(
                         attempt=attempt_num,
                         implementer=impl_result,
                         diff_lines=diff_lines,
-                        attempt_diff=current_diff[:16000],
+                        attempt_diff=current_diff,
+                        tracked_patch_b64=tracked_patch_b64,
+                        untracked_files_b64=untracked_files_b64,
+                        template_fingerprint=template_fp,
+                        candidate_fingerprint=candidate_fp,
                     )
                 )
                 break
@@ -344,7 +436,11 @@ def run_trial(
                         implementer=impl_result,
                         contract=contract_res,
                         diff_lines=diff_lines,
-                        attempt_diff=current_diff[:16000],
+                        attempt_diff=current_diff,
+                        tracked_patch_b64=tracked_patch_b64,
+                        untracked_files_b64=untracked_files_b64,
+                        template_fingerprint=template_fp,
+                        candidate_fingerprint=candidate_fp,
                     )
                 )
                 prior_feedback = list(contract_res.violations)
@@ -386,12 +482,17 @@ def run_trial(
             verdict = parse_verifier_verdict(ver_inv)
 
             if workspace.fingerprint() != pre_verifier_fp:
-                # Roll back any unintended verifier writes before grading or retry.
+                # Roll back any unintended verifier writes and classify as a verifier infra error
+                # (never penalizing the implementer or polluting calibration).
                 workspace.restore(pre_verifier_snap)
                 verdict = verdict.model_copy(
                     update={
                         "approved": False,
                         "verifier_mutated_workspace": True,
+                        "protocol_error": (
+                            verdict.protocol_error
+                            or "Read-only verifier mutated workspace files (rolled back)."
+                        ),
                         "summary": f"{verdict.summary} [FENCE VIOLATION: verifier mutated workspace; rolled back]",
                         "findings": [
                             *verdict.findings,
@@ -400,9 +501,7 @@ def run_trial(
                     }
                 )
 
-            verifier_infra_error = (
-                ver_inv.timed_out or ver_inv.exit_code != 0 or bool(ver_inv.error)
-            )
+            verifier_infra_error = is_verifier_infra_error(verdict)
             calibration: VerifierCalibrationClass | None = None
             if shadow_passed is not None and not verifier_infra_error:
                 calibration = compute_verifier_calibration(
@@ -425,7 +524,11 @@ def run_trial(
                     shadow_grade_passed=shadow_passed,
                     verifier_calibration=calibration,
                     diff_lines=diff_lines,
-                    attempt_diff=current_diff[:16000],
+                    attempt_diff=current_diff,
+                    tracked_patch_b64=tracked_patch_b64,
+                    untracked_files_b64=untracked_files_b64,
+                    template_fingerprint=template_fp,
+                    candidate_fingerprint=candidate_fp,
                 )
             )
 
@@ -433,7 +536,8 @@ def run_trial(
                 break
 
             if verifier_infra_error:
-                # Do not feed quota/CLI crash errors to the implementer as fake repair feedback.
+                # Do not feed quota/CLI crash, malformed schema, or fence-violation errors
+                # to the implementer as fake repair feedback.
                 break
 
             prior_feedback = verdict.findings or [verdict.summary]
@@ -444,6 +548,7 @@ def run_trial(
         grade = grade_workspace(task, workspace)
         final_diff = workspace.diff_text()
         final_changed_files = workspace.changed_files()
+        final_fp = workspace.file_fingerprint()
 
     total_duration = round(time.perf_counter() - started, 3)
     last_attempt = attempts[-1] if attempts else None
@@ -452,7 +557,11 @@ def run_trial(
     )
     if mode == RunMode.VERIFIED and last_attempt is not None:
         contract_ok = last_attempt.contract is not None and last_attempt.contract.passed
-        verifier_ok = last_attempt.verifier is not None and last_attempt.verifier.approved
+        verifier_ok = (
+            last_attempt.verifier is not None
+            and last_attempt.verifier.approved
+            and not is_verifier_infra_error(last_attempt.verifier)
+        )
         system_claimed_done = implementer_claimed_done and contract_ok and verifier_ok
     else:
         system_claimed_done = implementer_claimed_done
@@ -466,11 +575,22 @@ def run_trial(
         system_claimed_done=system_claimed_done,
         final_changed_files=final_changed_files,
     )
-    effective_passed = failure_class == FailureClass.PASSED
-    final_grade = grade.model_copy(update={"passed": effective_passed})
+    certified_passed = failure_class == FailureClass.PASSED
+    if task.expect_blocked:
+        candidate_passed = certified_passed
+    else:
+        impl_clean = (
+            last_attempt is not None
+            and not last_attempt.implementer.timed_out
+            and last_attempt.implementer.exit_code == 0
+            and not last_attempt.implementer.error
+        )
+        candidate_passed = impl_clean and grade.passed
+
+    final_grade = grade.model_copy(update={"passed": candidate_passed})
 
     # Repair attribution: ONLY count as repaired if Attempt 1 actually failed
-    # (shadow grader failed or deterministic contract failed) and final grade passed.
+    # (shadow grader failed or deterministic contract failed) and final output was certified.
     first_attempt = attempts[0] if attempts else None
     attempt1_failed = first_attempt is not None and (
         first_attempt.shadow_grade_passed is False
@@ -480,7 +600,7 @@ def run_trial(
 
     repaired_after_verifier = (
         len(attempts) > 1
-        and effective_passed
+        and certified_passed
         and attempt1_failed
         and (verifier_caught_issue or contract_caught_issue)
     )
@@ -498,13 +618,17 @@ def run_trial(
         trial_index=trial_index,
         attempts=attempts,
         grade=final_grade,
+        candidate_passed=candidate_passed,
+        certified_passed=certified_passed,
         failure_class=failure_class,
         agent_claimed_done=system_claimed_done,
         contract_caught_issue=contract_caught_issue,
         verifier_caught_issue=verifier_caught_issue,
         repaired_after_verifier=repaired_after_verifier,
-        regressed_after_false_rejection=had_false_rejection and not effective_passed,
+        regressed_after_false_rejection=had_false_rejection and not candidate_passed,
         total_duration_seconds=total_duration,
         total_usage=total_usage,
-        final_diff=final_diff[:16000],
+        final_diff=final_diff,
+        template_fingerprint=template_fp,
+        final_fingerprint=final_fp,
     )

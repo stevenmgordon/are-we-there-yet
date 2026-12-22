@@ -215,18 +215,20 @@ def render_markdown_report(
         lines.extend(
             [
                 "",
-                "## Adjudicated Calibration & Outcomes (Hidden-Grader-Blind Audit)",
+                "## Adjudicated Calibration & Outcomes (Patch-Level Ground Truth)",
                 "",
                 f"Adjudications applied: **{impact.matched}** matched of {impact.total_loaded} loaded "
                 f"(`genuine_defect`: **{impact.genuine_defects}**, "
                 f"`contrived_nitpick`: **{impact.contrived_nitpicks}**, "
                 f"`spec_ambiguity`: **{impact.spec_ambiguities}**, "
                 f"`grader_bug`: **{impact.grader_bugs}**; "
-                f"FP -> TP reclassified: **{impact.reclassified_fp_to_tp}**, "
-                f"excluded from calibration: **{impact.excluded_from_calibration}**).",
+                f"FP -> TP: **{impact.reclassified_fp_to_tp}**, "
+                f"TN -> FN: **{impact.reclassified_tn_to_fn}**, "
+                f"Passed -> False Cert: **{impact.reclassified_passed_to_fp}**, "
+                f"excluded: **{impact.excluded_from_calibration}**).",
                 "",
-                "| Adapter | Mode | Raw -> Adj Precision | Raw -> Adj Recall | Raw -> Adj False Rejections | Raw -> Adj Unnec. Rej | Raw -> Adj Safe Rej |",
-                "|---|---|---:|---:|---:|---:|---:|",
+                "| Adapter | Mode | Raw -> Adj Certified | Raw -> Adj False Cert | Raw -> Adj Precision | Raw -> Adj Recall | Raw -> Adj False Rej | Raw -> Adj Unnec. Rej | Raw -> Adj Safe Rej |",
+                "|---|---|---:|---:|---:|---:|---:|---:|---:|",
             ]
         )
         for s in adj_summaries:
@@ -256,6 +258,8 @@ def render_markdown_report(
             adj_r = f"{s.verifier_recall * 100:.1f}%" if s.verifier_recall is not None else "n/a"
             lines.append(
                 f"| `{adapter_label}` | `{s.mode.value}` | "
+                f"{raw.certified_passed}/{raw.trials} -> {s.certified_passed}/{s.trials} | "
+                f"{raw.false_positives} -> {s.false_positives} | "
                 f"{raw_p} -> {adj_p} | {raw_r} -> {adj_r} | "
                 f"{raw.false_rejections} -> {s.false_rejections} | "
                 f"{raw.unnecessary_rejections} -> {s.unnecessary_rejections} | "

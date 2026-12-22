@@ -274,9 +274,76 @@ def test_replay_adjudication_and_cli_workflow_e2e(tmp_path: Path) -> None:
     assert res_rep.exit_code == 0, res_rep.output
     rendered = replay_md.read_text(encoding="utf-8")
     assert "Adjudicated Verifier Calibration" in rendered
-    assert "FP -> TP reclassified: **1**" in rendered
+    assert "FP -> TP: **1**" in rendered
 
     # Direct render check as well.
     assert "Adjudicated Verifier Calibration" in render_replay_markdown(
         [replay_rec], adjudications=loaded_adjs
     )
+
+
+def test_patch_level_adjudication_propagates_across_reviewers_without_replay_leak() -> None:
+    task = load_task(TASKS_ROOT / "04_cli_json_error_contract")
+    good_impl = MockAgentAdapter(
+        patchers={task.id: lambda ws, attempt: _apply_demo_patch(task.id, ws, attempt=2)}
+    )
+    baseline = run_trial(task, adapter=good_impl, mode=RunMode.BASELINE, run_id="shared-run")
+    assert baseline.certified_passed is True
+
+    # Two verifiers review the EXACT SAME frozen baseline patch:
+    # Verifier A approves it (raw TRUE_APPROVE), Verifier B rejects it (raw FALSE_REJECTION).
+    lenient = MockAgentAdapter(verifier_check=lambda req: (True, "Looks fine", []))
+    strict = MockAgentAdapter(verifier_check=lambda req: (False, "Found real defect", ["Bug"]))
+
+    rep_a = replay_verify_trial(baseline, task, verifier_adapter=lenient, replay_id="rep-a")
+    rep_b = replay_verify_trial(baseline, task, verifier_adapter=strict, replay_id="rep-b")
+    assert rep_a.verifier_calibration == VerifierCalibrationClass.TRUE_APPROVE
+    assert rep_b.verifier_calibration == VerifierCalibrationClass.FALSE_REJECTION
+    assert rep_a.patch_fingerprint_hash is not None
+    assert rep_a.patch_fingerprint_hash == rep_b.patch_fingerprint_hash
+
+    # Adjudicate Verifier B's replay finding as GENUINE_DEFECT (with patch hash) AND a
+    # separate replay NITPICK that must NOT leak into baseline's matched adjudication count.
+    adj_defect = create_adjudication_record(
+        source_run_id="shared-run",
+        replay_id="rep-b",
+        task_id=task.id,
+        trial_index=0,
+        attempt=1,
+        patch_fingerprint_hash=rep_b.patch_fingerprint_hash,
+        original_calibration=VerifierCalibrationClass.FALSE_REJECTION,
+        label=AdjudicationLabel.GENUINE_DEFECT,
+        rationale="Confirmed hidden-grader-blind defect on this patch.",
+    )
+
+    # 1) Verifier A's approval on the SAME patch MUST flip TRUE_APPROVE -> FALSE_MISS!
+    adj_a, imp_a = apply_adjudications_to_replays([rep_a], [adj_defect])
+    assert imp_a.reclassified_tn_to_fn == 1
+    assert adj_a[0].verifier_calibration == VerifierCalibrationClass.FALSE_MISS
+    assert adj_a[0].ground_truth_passed is False
+    stats_a = summarize_replay_verdicts(adj_a)
+    assert stats_a["recall"] == 0.0
+
+    # 2) Symmetric propagation to baseline trial flips PASSED -> FALSE_POSITIVE_DONE without
+    # counting the replay-scoped adjudication as a direct live-trial match.
+    adj_base, imp_base = apply_adjudications_to_trials([baseline], [adj_defect])
+    assert imp_base.matched == 0
+    assert imp_base.reclassified_passed_to_fp == 1
+    assert adj_base[0].failure_class == FailureClass.FALSE_POSITIVE_DONE
+    assert adj_base[0].certified_passed is False
+
+    # 3) SPEC_AMBIGUITY marks excluded separately (never inflates infra_errors or unnecessary_rejections).
+    adj_ambig = create_adjudication_record(
+        source_run_id="shared-run",
+        replay_id="rep-b",
+        task_id=task.id,
+        trial_index=0,
+        attempt=1,
+        original_calibration=VerifierCalibrationClass.FALSE_REJECTION,
+        label=AdjudicationLabel.SPEC_AMBIGUITY,
+        rationale="Spec silent on this behavior.",
+    )
+    adj_b_ambig, _ = apply_adjudications_to_replays([rep_b], [adj_ambig])
+    stats_b = summarize_replay_verdicts(adj_b_ambig)
+    assert stats_b["excluded"] == 1
+    assert stats_b["infra_errors"] == 0

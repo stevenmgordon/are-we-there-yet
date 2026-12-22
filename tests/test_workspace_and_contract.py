@@ -106,3 +106,50 @@ def test_hidden_grader_resists_root_pytest_py_and_sitecustomize_shadowing() -> N
         )
         grade = grade_workspace(task, ws)
         assert grade.passed is False
+
+
+def test_hidden_grader_blocks_python_os_exit_zero_and_node_process_exit_zero() -> None:
+    from awty.grader import grade_workspace
+
+    task01 = load_task(TASK_01)
+    with create_isolated_workspace(task01.workspace_template_dir) as ws:
+        (ws.root / "ledger.py").write_text("import os\nos._exit(0)\n", encoding="utf-8")
+        grade = grade_workspace(task01, ws)
+        assert grade.passed is False
+        assert "sentinel" in grade.stderr.lower()
+
+    task18 = load_task(
+        Path(__file__).resolve().parent.parent / "tasks" / "18_node_chunked_frame_stream_parser"
+    )
+    with create_isolated_workspace(task18.workspace_template_dir) as ws:
+        (ws.root / "framer.mjs").write_text("process.exit(0);\n", encoding="utf-8")
+        grade_node = grade_workspace(task18, ws)
+        assert grade_node.passed is False
+
+
+def test_contract_blocks_git_mv_forbidden_rename_gitignore_hiding_and_path_traversal() -> None:
+    import base64
+    import subprocess
+
+    import pytest
+
+    task = load_task(TASK_01)
+    with create_isolated_workspace(task.workspace_template_dir) as ws:
+        subprocess.run(
+            ["git", "mv", "tests/test_smoke.py", "renamed_smoke.py"],
+            cwd=ws.root,
+            check=True,
+        )
+        res = evaluate_contract(task, ws)
+        assert res.passed is False
+        assert any("forbidden path" in v for v in res.violations)
+
+    with create_isolated_workspace(task.workspace_template_dir) as ws:
+        (ws.root / ".gitignore").write_text("secret_hidden.py\n", encoding="utf-8")
+        (ws.root / "secret_hidden.py").write_text("X = 1\n", encoding="utf-8")
+        assert "secret_hidden.py" in ws.changed_files()
+        _, untracked = ws.capture_lossless_patch()
+        assert "secret_hidden.py" in untracked
+
+        with pytest.raises(ValueError, match="Unsafe path"):
+            ws.apply_lossless_patch("", {"../escape.txt": base64.b64encode(b"x").decode("ascii")})

@@ -231,6 +231,7 @@ class TrialRecord(BaseModel):
     selected_candidate: str | None = None
     token_budget_limit: int | None = None
     budget_exceeded: bool = False
+    adjudicated_excluded: bool = False
 
 
 class ReplayVerdictRecord(BaseModel):
@@ -247,6 +248,8 @@ class ReplayVerdictRecord(BaseModel):
     verifier_model: str | None = None
     ground_truth_passed: bool | None = None
     fingerprint_verified: bool = False
+    patch_fingerprint_hash: str | None = None
+    adjudicated_excluded: bool = False
     verdict: VerifierVerdict | None = None
     verifier_calibration: VerifierCalibrationClass | None = None
     error: str | None = None
@@ -255,7 +258,7 @@ class ReplayVerdictRecord(BaseModel):
 
 
 class AdjudicationRecord(BaseModel):
-    """Immutable audit record adjudicating a contested verifier decision (e.g. hidden-grader-blind bug)."""
+    """Immutable audit record adjudicating a patch or contested verifier decision."""
 
     adjudication_id: str
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
@@ -264,6 +267,7 @@ class AdjudicationRecord(BaseModel):
     task_id: str
     trial_index: int = 0
     attempt: int = 1
+    patch_fingerprint_hash: str | None = None
     verifier_adapter: str | None = None
     verifier_model: str | None = None
     original_calibration: VerifierCalibrationClass

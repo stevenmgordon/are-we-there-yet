@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -40,6 +41,7 @@ def build_docker_run_command(
     inner_cmd: list[str],
     mount_read_only: bool = False,
     env_vars: dict[str, str] | None = None,
+    container_name: str | None = None,
     docker_bin: str = "docker",
 ) -> list[str]:
     """Construct a hardened `docker run` invocation with dropped capabilities and no network."""
@@ -48,13 +50,19 @@ def build_docker_run_command(
         docker_bin,
         "run",
         "--rm",
-        f"--network={config.network}",
-        "--cap-drop=ALL",
-        "--security-opt=no-new-privileges",
-        f"--memory={config.memory_limit}",
-        f"--cpus={config.cpus}",
-        f"--pids-limit={config.pids_limit}",
     ]
+    if container_name:
+        cmd.extend(["--name", container_name])
+    cmd.extend(
+        [
+            f"--network={config.network}",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            f"--memory={config.memory_limit}",
+            f"--cpus={config.cpus}",
+            f"--pids-limit={config.pids_limit}",
+        ]
+    )
     if config.read_only_root:
         cmd.extend(["--read-only", "--tmpfs", "/tmp:rw,nosuid,size=256m"])
 
@@ -86,8 +94,9 @@ def run_in_docker_sandbox(
     env_vars: dict[str, str] | None = None,
     docker_bin: str = "docker",
 ) -> subprocess.CompletedProcess[str]:
-    """Execute `inner_cmd` inside a hardened Docker container with bounded timeout."""
+    """Execute `inner_cmd` inside a hardened Docker container with guaranteed container cleanup on timeout."""
     resolved = check_docker_available(docker_bin)
+    container_name = f"awty-sandbox-{uuid.uuid4().hex[:12]}"
     cmd = build_docker_run_command(
         config,
         host_mount_dir=host_mount_dir,
@@ -95,6 +104,16 @@ def run_in_docker_sandbox(
         inner_cmd=inner_cmd,
         mount_read_only=mount_read_only,
         env_vars=env_vars,
+        container_name=container_name,
         docker_bin=resolved,
     )
-    return run_subprocess_bounded(cmd, cwd=host_mount_dir, timeout=timeout)
+    try:
+        return run_subprocess_bounded(cmd, cwd=host_mount_dir, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        # Killing the docker CLI client does not stop the container; explicitly remove it.
+        subprocess.run(
+            [resolved, "rm", "-f", container_name],
+            capture_output=True,
+            check=False,
+        )
+        raise

@@ -83,7 +83,7 @@ def test_parse_verifier_verdict_fenced_and_fail_closed() -> None:
     good_inv = AgentInvocationResult(
         adapter="claude",
         role=AgentRole.VERIFIER,
-        summary='```json\n{"approved": false, "summary": "Missing conflict check", "findings": ["No ConflictError"]}\n```',
+        summary='```json\n{"approved": false, "summary": "Missing conflict check", "checks_run": ["pytest"], "findings": ["No ConflictError"]}\n```',
     )
     verdict = parse_verifier_verdict(good_inv)
     assert verdict.approved is False

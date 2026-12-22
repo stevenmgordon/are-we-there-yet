@@ -186,3 +186,27 @@ def test_all_five_strategies_metrics_wilson_ci_and_token_efficiency() -> None:
     assert "`best_of_2`" in md
     assert "`self_review`" in md
     assert "`contracts`" in md
+    # best_of_2 has no repair stage, so repair_rate must be None.
+    assert by_mode[RunMode.BEST_OF_2].repair_rate is None
+
+
+def test_best_of_2_selector_creating_pytest_cache_is_not_a_fence_violation() -> None:
+    task = load_task(TASKS_ROOT / "01_idempotent_event_replay")
+    base = MockAgentAdapter()
+
+    class PytestCacheSelector(MockAgentAdapter):
+        def _run_selector(self, request: AgentRequest) -> AgentInvocationResult:
+            cache_dir = request.workspace_dir / "candidate_b" / ".pytest_cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            (cache_dir / "README.md").write_text("ephemeral cache\n", encoding="utf-8")
+            return super()._run_selector(request)
+
+    rec = run_trial(
+        task,
+        adapter=base,
+        verifier_adapter=PytestCacheSelector(),
+        mode=RunMode.BEST_OF_2,
+    )
+    assert rec.failure_class == FailureClass.PASSED
+    assert rec.attempts[-1].verifier is not None
+    assert rec.attempts[-1].verifier.verifier_mutated_workspace is False

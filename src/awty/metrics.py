@@ -101,7 +101,9 @@ def summarize_trials(
             1 for t in group if t.failure_class == FailureClass.FALSE_POSITIVE_DONE
         )
         unnecessary_rejections = sum(
-            1 for t in group if t.failure_class == FailureClass.UNNECESSARY_REJECTION
+            1
+            for t in group
+            if t.failure_class == FailureClass.UNNECESSARY_REJECTION and not t.adjudicated_excluded
         )
         verifier_rejected = sum(
             1 for t in group if t.failure_class == FailureClass.VERIFIER_REJECTED
@@ -170,12 +172,16 @@ def summarize_trials(
             tp if (tp + fp + fn) > 0 else sum(1 for t in group if t.verifier_caught_issue)
         )
 
-        # Repair denominator: trials where Attempt 1 actually failed and was caught.
+        # Repair denominator: trials where Attempt 1 actually failed and was caught
+        # (not defined for strategies without a repair loop like baseline or best_of_2).
         caught_real_failures = sum(
             1 for t in group if t.verifier_caught_issue or t.contract_caught_issue
         )
+        has_repair_loop = mode in {RunMode.CONTRACTS, RunMode.SELF_REVIEW, RunMode.VERIFIED}
         repair_rate = (
-            round(repaired / caught_real_failures, 4) if caught_real_failures > 0 else None
+            round(repaired / caught_real_failures, 4)
+            if has_repair_loop and caught_real_failures > 0
+            else None
         )
 
         durations = [t.total_duration_seconds for t in group]
@@ -260,12 +266,14 @@ def summarize_trials(
 
 def summarize_replay_verdicts(records: list[ReplayVerdictRecord]) -> dict[str, object]:
     """Compute verifier calibration summary over frozen-patch replay verdicts."""
-    tp = fp = fn = tn = infra = recon_errors = fp_verified = 0
+    tp = fp = fn = tn = infra = excluded = recon_errors = fp_verified = 0
     for rec in records:
         if rec.fingerprint_verified:
             fp_verified += 1
         if rec.verdict is None:
             recon_errors += 1
+        elif rec.adjudicated_excluded:
+            excluded += 1
         elif rec.verifier_calibration == VerifierCalibrationClass.TRUE_CATCH:
             tp += 1
         elif rec.verifier_calibration == VerifierCalibrationClass.FALSE_REJECTION:
@@ -291,6 +299,7 @@ def summarize_replay_verdicts(records: list[ReplayVerdictRecord]) -> dict[str, o
         "false_miss": fn,
         "true_approve": tn,
         "infra_errors": infra,
+        "excluded": excluded,
         "reconstruction_errors": recon_errors,
         "precision": precision,
         "recall": recall,

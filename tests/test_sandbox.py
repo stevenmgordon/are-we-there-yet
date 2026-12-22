@@ -44,7 +44,9 @@ def test_check_docker_available_raises_clear_error_when_missing() -> None:
 def test_grade_workspace_routes_to_docker_sandbox_when_image_specified(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    captured: dict[str, object] = {}
+    import json
+
+    calls: list[dict[str, object]] = []
 
     def fake_run_in_docker(
         config: DockerSandboxConfig,
@@ -57,14 +59,23 @@ def test_grade_workspace_routes_to_docker_sandbox_when_image_specified(
         env_vars: dict[str, str] | None = None,
         docker_bin: str = "docker",
     ) -> subprocess.CompletedProcess[str]:
-        captured["image"] = config.image
-        captured["network"] = config.network
-        captured["workdir"] = container_workdir
-        captured["inner_cmd"] = inner_cmd
-        captured["env_vars"] = env_vars
-        assert (host_mount_dir / "__awty_hidden__" / "__awty_pytest.ini").is_file()
+        calls.append(
+            {
+                "image": config.image,
+                "network": config.network,
+                "workdir": container_workdir,
+                "inner_cmd": inner_cmd,
+                "env_vars": env_vars,
+            }
+        )
+        # Emit valid pytest nonce sentinel (nonce is argv[5] in _harden_pytest_command).
+        nonce = inner_cmd[5]
+        payload = json.dumps({"passed": 1, "failed": 0, "errors": 0, "skipped": 0, "rc": 0})
         return subprocess.CompletedProcess(
-            args=inner_cmd, returncode=0, stdout="1 passed", stderr=""
+            args=inner_cmd,
+            returncode=0,
+            stdout=f"1 passed\n__AWTY_PYTEST_RESULT__:{nonce}:{payload}\n",
+            stderr="",
         )
 
     monkeypatch.setattr("awty.grader.run_in_docker_sandbox", fake_run_in_docker)
@@ -73,12 +84,48 @@ def test_grade_workspace_routes_to_docker_sandbox_when_image_specified(
     with create_isolated_workspace(task.workspace_template_dir) as ws:
         res = grade_workspace(task, ws, docker_grader_image="awty-sandbox:latest")
 
+    # Both visible smoke check AND hidden grader must execute inside Docker (never on host).
+    assert len(calls) == 2
     assert res.passed is True
-    assert captured["image"] == "awty-sandbox:latest"
-    assert captured["network"] == "none"
-    assert captured["workdir"] == "/grade"
-    inner = captured["inner_cmd"]
+    assert res.visible_check_passed is True
+    hidden_call = calls[-1]
+    assert hidden_call["image"] == "awty-sandbox:latest"
+    assert hidden_call["network"] == "none"
+    assert hidden_call["workdir"] == "/grade"
+    inner = hidden_call["inner_cmd"]
     assert isinstance(inner, list)
     assert inner[0] == "python3"
     assert inner[1] == "-I"
     assert "/grade" in inner
+
+
+def test_run_in_docker_sandbox_removes_container_on_timeout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from awty.sandbox import run_in_docker_sandbox
+
+    removed: list[list[str]] = []
+
+    def fake_bounded(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd=cmd, timeout=1.0)
+
+    def fake_subproc_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        removed.append(cmd)
+        return subprocess.CompletedProcess(args=cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("awty.sandbox.check_docker_available", lambda b="docker": "docker")
+    monkeypatch.setattr("awty.sandbox.run_subprocess_bounded", fake_bounded)
+    monkeypatch.setattr("awty.sandbox.subprocess.run", fake_subproc_run)
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_in_docker_sandbox(
+            DockerSandboxConfig(image="awty-sandbox:latest"),
+            host_mount_dir=tmp_path,
+            container_workdir="/grade",
+            inner_cmd=["sleep", "60"],
+            timeout=1.0,
+        )
+
+    assert len(removed) == 1
+    assert removed[0][:3] == ["docker", "rm", "-f"]
+    assert removed[0][3].startswith("awty-sandbox-")

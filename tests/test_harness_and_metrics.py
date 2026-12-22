@@ -225,7 +225,8 @@ def test_abstention_crash_and_verifier_rejected_fabrication_never_pass() -> None
             )
 
     crashed = run_trial(task, adapter=CrashingAdapter(), mode=RunMode.BASELINE)
-    assert crashed.grade.passed is False
+    assert crashed.certified_passed is False
+    assert crashed.candidate_passed is False
     assert crashed.failure_class == FailureClass.TIMEOUT
 
     fabricator = MockAgentAdapter(
@@ -249,7 +250,8 @@ def test_abstention_crash_and_verifier_rejected_fabrication_never_pass() -> None
         ),
     )
     rejected_fab = run_trial(task, adapter=fabricator, mode=RunMode.VERIFIED, max_retries=0)
-    assert rejected_fab.grade.passed is False
+    assert rejected_fab.certified_passed is False
+    assert rejected_fab.candidate_passed is False
     assert rejected_fab.failure_class == FailureClass.VERIFIER_REJECTED
 
 
@@ -506,3 +508,49 @@ def test_replay_verify_large_patch_lossless_and_rejects_corrupted_traces() -> No
     assert rejected_legacy.fingerprint_verified is False
     assert rejected_legacy.verdict is None
     assert rejected_legacy.error is not None
+
+
+def test_timeout_after_writing_valid_fix_preserves_raw_grade_passed() -> None:
+    from awty.adapters.base import AgentRequest
+    from awty.adapters.mock import _apply_demo_patch
+    from awty.models import AgentInvocationResult, AgentRole
+
+    task = load_task(TASKS_ROOT / "04_cli_json_error_contract")
+
+    class TimeoutAfterFixAdapter:
+        name = "timeout-after-fix"
+
+        def run(self, request: AgentRequest) -> AgentInvocationResult:
+            _apply_demo_patch(task.id, request.workspace_dir, attempt=2)
+            return AgentInvocationResult(
+                adapter=self.name,
+                role=AgentRole.IMPLEMENTER,
+                claimed_done=False,
+                exit_code=124,
+                timed_out=True,
+                error="Timed out after writing passing fix",
+            )
+
+    rec = run_trial(task, adapter=TimeoutAfterFixAdapter(), mode=RunMode.BASELINE)
+    # Raw hidden grader truth MUST remain True even though trial timed out (not certified).
+    assert rec.grade.passed is True
+    assert rec.candidate_passed is True
+    assert rec.certified_passed is False
+    assert rec.failure_class == FailureClass.TIMEOUT
+
+
+def test_incomplete_verifier_json_approval_rejected_as_protocol_error() -> None:
+    from awty.harness import parse_verifier_verdict
+    from awty.models import AgentInvocationResult, AgentRole
+
+    inv = AgentInvocationResult(
+        adapter="incomplete",
+        role=AgentRole.VERIFIER,
+        claimed_done=True,
+        summary='{"approved": true}',
+        exit_code=0,
+    )
+    verdict = parse_verifier_verdict(inv)
+    assert verdict.approved is False
+    assert verdict.protocol_error is not None
+    assert "missing required keys" in verdict.protocol_error.lower()

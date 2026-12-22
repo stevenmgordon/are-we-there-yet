@@ -30,11 +30,12 @@ from awty.models import (
     AdjudicationRecord,
     AgentRole,
     ReplayVerdictRecord,
+    RunMode,
     TaskSpec,
     TrialRecord,
     VerifierCalibrationClass,
 )
-from awty.workspace import create_isolated_workspace
+from awty.workspace import compute_fingerprint_digest, create_isolated_workspace
 
 
 @dataclass(frozen=True)
@@ -54,24 +55,25 @@ class FrozenCandidate:
 
 
 def extract_frozen_candidate(trial: TrialRecord) -> FrozenCandidate:
-    """Return lossless candidate snapshot for Attempt 1 (or final state) of a trial."""
-    first = trial.attempts[0] if trial.attempts else None
-    if first is not None and (
-        first.tracked_patch_b64 is not None
-        or first.untracked_files_b64
-        or first.attempt_diff.strip()
+    """Return lossless candidate snapshot for Attempt 1 (or the selected candidate for best_of_2)."""
+    target_att = None
+    if trial.attempts:
+        target_att = trial.attempts[-1] if trial.mode == RunMode.BEST_OF_2 else trial.attempts[0]
+
+    if target_att is not None and (
+        target_att.tracked_patch_b64 is not None
+        or target_att.untracked_files_b64
+        or target_att.attempt_diff.strip()
     ):
-        gt = first.shadow_grade_passed
-        if gt is None and len(trial.attempts) == 1:
-            gt = (
-                trial.candidate_passed if trial.candidate_passed is not None else trial.grade.passed
-            )
+        gt = target_att.shadow_grade_passed
+        if gt is None and len(trial.attempts) == 1 and not target_att.implementer.timed_out:
+            gt = trial.grade.passed
         return FrozenCandidate(
-            attempt_diff=first.attempt_diff,
-            tracked_patch_b64=first.tracked_patch_b64,
-            untracked_files_b64=dict(first.untracked_files_b64),
-            template_fingerprint=first.template_fingerprint or trial.template_fingerprint,
-            candidate_fingerprint=first.candidate_fingerprint,
+            attempt_diff=target_att.attempt_diff,
+            tracked_patch_b64=target_att.tracked_patch_b64,
+            untracked_files_b64=dict(target_att.untracked_files_b64),
+            template_fingerprint=target_att.template_fingerprint or trial.template_fingerprint,
+            candidate_fingerprint=target_att.candidate_fingerprint,
             recorded_ground_truth=gt,
         )
 
@@ -185,6 +187,7 @@ def replay_verify_trial(
             )
 
         fingerprint_verified = False
+        patch_hash: str | None = None
         if candidate.candidate_fingerprint is not None:
             reconstructed_fp = workspace.file_fingerprint()
             if reconstructed_fp != candidate.candidate_fingerprint:
@@ -197,6 +200,7 @@ def replay_verify_trial(
                     duration=round(time.perf_counter() - started, 3),
                 )
             fingerprint_verified = True
+            patch_hash = compute_fingerprint_digest(reconstructed_fp)
 
         contract_res = evaluate_contract(task, workspace)
 
@@ -268,6 +272,7 @@ def replay_verify_trial(
         verifier_model=verifier_model or ver_inv.model,
         ground_truth_passed=gt_passed,
         fingerprint_verified=fingerprint_verified,
+        patch_fingerprint_hash=patch_hash,
         verdict=verdict,
         verifier_calibration=calibration,
         error=verdict.protocol_error if infra_err else None,
@@ -350,12 +355,15 @@ def render_replay_markdown(
                 f"`contrived_nitpick`: **{impact.contrived_nitpicks}**, "
                 f"`spec_ambiguity`: **{impact.spec_ambiguities}**, "
                 f"`grader_bug`: **{impact.grader_bugs}**; "
-                f"FP -> TP reclassified: **{impact.reclassified_fp_to_tp}**).",
+                f"FP -> TP: **{impact.reclassified_fp_to_tp}**, "
+                f"TN -> FN (propagated): **{impact.reclassified_tn_to_fn}**, "
+                f"excluded: **{impact.excluded_from_calibration}**).",
                 "",
-                "| True Catch (TP) | False Rejection (FP) | False Miss (FN) | True Approve (TN) | Precision | Recall | False-Rejection Rate |",
-                "|---:|---:|---:|---:|---:|---:|---:|",
+                "| True Catch (TP) | False Rejection (FP) | False Miss (FN) | True Approve (TN) | Excluded | Precision | Recall | False-Rejection Rate |",
+                "|---:|---:|---:|---:|---:|---:|---:|---:|",
                 f"| {adj_stats['true_catch']} | {adj_stats['false_rejection']} | "
                 f"{adj_stats['false_miss']} | {adj_stats['true_approve']} | "
+                f"{adj_stats['excluded']} | "
                 f"{adj_prec_str} | {adj_rec_str} | {adj_frr_str} |",
             ]
         )

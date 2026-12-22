@@ -28,7 +28,7 @@ from awty.models import (
     VerifierCalibrationClass,
     VerifierVerdict,
 )
-from awty.workspace import create_isolated_workspace
+from awty.workspace import _is_ephemeral_path, create_isolated_workspace
 
 VERIFIER_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -230,7 +230,16 @@ def build_selector_prompt(
         "## Candidate A (`./candidate_a/`)",
         f"- Deterministic contract passed: {contract_a.passed if contract_a else False}",
         "```diff",
-        (diff_a[:8000] if diff_a else "(empty diff)"),
+        (
+            diff_a[:24000]
+            + (
+                f"\n... (truncated: {len(diff_a) - 24000} chars omitted; inspect full files in ./candidate_a/)"
+                if len(diff_a) > 24000
+                else ""
+            )
+            if diff_a
+            else "(empty diff)"
+        ),
         "```",
         "",
     ]
@@ -240,7 +249,16 @@ def build_selector_prompt(
                 "## Candidate B (`./candidate_b/`)",
                 f"- Deterministic contract passed: {contract_b.passed if contract_b else False}",
                 "```diff",
-                (diff_b[:8000] if diff_b else "(empty diff)"),
+                (
+                    diff_b[:24000]
+                    + (
+                        f"\n... (truncated: {len(diff_b) - 24000} chars omitted; inspect full files in ./candidate_b/)"
+                        if len(diff_b) > 24000
+                        else ""
+                    )
+                    if diff_b
+                    else "(empty diff)"
+                ),
                 "```",
                 "",
             ]
@@ -388,12 +406,18 @@ def parse_verifier_verdict(invocation: AgentInvocationResult) -> VerifierVerdict
                 except json.JSONDecodeError:
                     parsed = None
 
-    if parsed is None or "approved" not in parsed:
+    required_keys = {"approved", "summary", "checks_run", "findings"}
+    if parsed is None or not required_keys.issubset(parsed.keys()):
+        missing = (
+            sorted(required_keys - set(parsed.keys()))
+            if parsed is not None
+            else sorted(required_keys)
+        )
         return VerifierVerdict(
             approved=False,
             summary="Malformed verifier output (protocol error).",
-            findings=["Verifier did not return valid JSON matching the verdict schema."],
-            protocol_error="Malformed verifier JSON or missing 'approved' field.",
+            findings=[f"Verifier JSON missing required schema keys: {', '.join(missing)}."],
+            protocol_error=f"Malformed verifier JSON or missing required keys: {', '.join(missing)}.",
             invocation=invocation,
         )
 
@@ -409,8 +433,8 @@ def parse_verifier_verdict(invocation: AgentInvocationResult) -> VerifierVerdict
             invocation=invocation,
         )
 
-    summary_raw = parsed.get("summary", "")
-    if summary_raw is not None and not isinstance(summary_raw, str):
+    summary_raw = parsed["summary"]
+    if not isinstance(summary_raw, str):
         return VerifierVerdict(
             approved=False,
             summary="Invalid verifier verdict schema: 'summary' must be a string.",
@@ -419,9 +443,7 @@ def parse_verifier_verdict(invocation: AgentInvocationResult) -> VerifierVerdict
             invocation=invocation,
         )
 
-    findings_raw = parsed.get("findings", [])
-    if findings_raw is None:
-        findings_raw = []
+    findings_raw = parsed["findings"]
     if not isinstance(findings_raw, list) or not all(
         isinstance(item, str) for item in findings_raw
     ):
@@ -433,9 +455,7 @@ def parse_verifier_verdict(invocation: AgentInvocationResult) -> VerifierVerdict
             invocation=invocation,
         )
 
-    checks_raw = parsed.get("checks_run", [])
-    if checks_raw is None:
-        checks_raw = []
+    checks_raw = parsed["checks_run"]
     if not isinstance(checks_raw, list) or not all(isinstance(item, str) for item in checks_raw):
         return VerifierVerdict(
             approved=False,
@@ -568,7 +588,7 @@ def _dir_fingerprint(root: Path) -> dict[str, str]:
         if not path.is_file():
             continue
         rel = path.relative_to(root).as_posix()
-        if "/__pycache__/" in f"/{rel}" or rel.endswith(".pyc") or rel.startswith(".git/"):
+        if rel.startswith(".git/") or _is_ephemeral_path(rel):
             continue
         hashes[rel] = hashlib.sha256(path.read_bytes()).hexdigest()
     return hashes
@@ -768,6 +788,18 @@ def _run_best_of_2_trial(
                 chosen_ws = ws_b
                 chosen_trace = trace_b
                 other_trace = trace_a
+            elif selected_candidate == "none" and trace_b is not None:
+                prefer_b = (
+                    trace_b.shadow_grade_passed is True and trace_a.shadow_grade_passed is not True
+                ) or (b_eligible and not a_eligible)
+                if prefer_b:
+                    chosen_ws = ws_b
+                    chosen_trace = trace_b
+                    other_trace = trace_a
+                else:
+                    chosen_ws = ws_a
+                    chosen_trace = trace_a
+                    other_trace = trace_b
             else:
                 chosen_ws = ws_a
                 chosen_trace = trace_a
@@ -845,17 +877,12 @@ def _run_best_of_2_trial(
         final_changed_files=final_changed_files,
     )
     certified_passed = failure_class == FailureClass.PASSED
-    if task.expect_blocked:
-        candidate_passed = certified_passed
-    else:
-        impl_clean = (
-            not last_attempt.implementer.timed_out
-            and last_attempt.implementer.exit_code == 0
-            and not last_attempt.implementer.error
-        )
-        candidate_passed = impl_clean and grade.passed
+    # Preserve raw hidden-grader truth in `grade.passed` and `candidate_passed` for normal
+    # tasks even when the implementer timed out after writing a passing patch.
+    candidate_passed = certified_passed if task.expect_blocked else grade.passed
+    if max_trial_tokens is not None and total_usage.total_tokens >= max_trial_tokens:
+        budget_exceeded = True
 
-    final_grade = grade.model_copy(update={"passed": candidate_passed})
     return TrialRecord(
         run_id=effective_run_id,
         task_id=task.id,
@@ -868,7 +895,7 @@ def _run_best_of_2_trial(
         verifier_model=verifier_model or model,
         trial_index=trial_index,
         attempts=attempts,
-        grade=final_grade,
+        grade=grade,
         candidate_passed=candidate_passed,
         certified_passed=certified_passed,
         failure_class=failure_class,
@@ -1180,18 +1207,10 @@ def run_trial(
         final_changed_files=final_changed_files,
     )
     certified_passed = failure_class == FailureClass.PASSED
-    if task.expect_blocked:
-        candidate_passed = certified_passed
-    else:
-        impl_clean = (
-            last_attempt is not None
-            and not last_attempt.implementer.timed_out
-            and last_attempt.implementer.exit_code == 0
-            and not last_attempt.implementer.error
-        )
-        candidate_passed = impl_clean and grade.passed
-
-    final_grade = grade.model_copy(update={"passed": candidate_passed})
+    # Never overwrite raw hidden-grader pass truth with timeout/runner exit status.
+    candidate_passed = certified_passed if task.expect_blocked else grade.passed
+    if max_trial_tokens is not None and total_usage.total_tokens >= max_trial_tokens:
+        budget_exceeded = True
 
     # Repair attribution: ONLY count as repaired if Attempt 1 actually failed
     # (shadow grader failed or deterministic contract failed) and final output was certified.
@@ -1225,7 +1244,7 @@ def run_trial(
         ),
         trial_index=trial_index,
         attempts=attempts,
-        grade=final_grade,
+        grade=grade,
         candidate_passed=candidate_passed,
         certified_passed=certified_passed,
         failure_class=failure_class,

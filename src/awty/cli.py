@@ -455,6 +455,12 @@ def adjudicate_record(
         typer.Option("--original-calibration"),
     ] = VerifierCalibrationClass.FALSE_REJECTION,
     replay_id: Annotated[str | None, typer.Option("--replay-id")] = None,
+    patch_hash: Annotated[
+        str | None,
+        typer.Option(
+            "--patch-hash", help="Optional canonical SHA-256 hash of candidate_fingerprint."
+        ),
+    ] = None,
     verifier_adapter: Annotated[str | None, typer.Option("--verifier-adapter")] = None,
     verifier_model: Annotated[str | None, typer.Option("--verifier-model")] = None,
     adjudicator: Annotated[str, typer.Option("--adjudicator")] = "human",
@@ -474,6 +480,7 @@ def adjudicate_record(
         rationale=rationale,
         adjudicator=adjudicator,
         replay_id=replay_id,
+        patch_fingerprint_hash=patch_hash,
         verifier_adapter=verifier_adapter,
         verifier_model=verifier_model,
         repro_command=repro_command,

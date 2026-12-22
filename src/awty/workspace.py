@@ -59,13 +59,15 @@ class IsolatedWorkspace:
     def changed_files(self) -> list[str]:
         """Return repository-relative POSIX paths of all modified, added, or deleted files.
 
-        Compares the current working tree against `baseline_sha` so edits remain
-        visible even if an agent commits inside the isolated workspace.
+        Compares the current working tree against `baseline_sha` with `--no-renames`
+        (so `git mv` of a forbidden file cannot hide the original path) and lists ALL
+        untracked files without `--exclude-standard` (so an agent-written `.gitignore`
+        cannot hide new files).
         """
         committed_or_modified = _run_git(
-            self.root, ["diff", "--name-only", self.baseline_sha]
+            self.root, ["diff", "--name-only", "--no-renames", self.baseline_sha]
         ).splitlines()
-        untracked = _run_git(self.root, ["ls-files", "--others", "--exclude-standard"]).splitlines()
+        untracked = _run_git(self.root, ["ls-files", "--others"]).splitlines()
         files: list[str] = []
         for raw in [*committed_or_modified, *untracked]:
             norm = raw.strip().strip('"').replace("\\", "/")
@@ -75,8 +77,8 @@ class IsolatedWorkspace:
 
     def diff_text(self) -> str:
         """Return unified diff vs. baseline_sha including committed and newly created files."""
-        tracked = _run_git(self.root, ["diff", self.baseline_sha])
-        untracked = _run_git(self.root, ["ls-files", "--others", "--exclude-standard"]).splitlines()
+        tracked = _run_git(self.root, ["diff", "--no-renames", self.baseline_sha])
+        untracked = _run_git(self.root, ["ls-files", "--others"]).splitlines()
         extra_chunks: list[str] = []
         for rel in sorted(untracked):
             norm = rel.replace("\\", "/")
@@ -120,11 +122,13 @@ class IsolatedWorkspace:
 
     def capture_lossless_patch(self) -> tuple[str, dict[str, str]]:
         """Capture exact byte-level tracked git binary patch (base64) and untracked files (base64)."""
-        raw_patch = _run_git_bytes(self.root, ["diff", "--binary", self.baseline_sha])
+        raw_patch = _run_git_bytes(
+            self.root, ["diff", "--binary", "--no-renames", self.baseline_sha]
+        )
         tracked_patch_b64 = base64.b64encode(raw_patch).decode("ascii")
 
         untracked_b64: dict[str, str] = {}
-        untracked = _run_git(self.root, ["ls-files", "--others", "--exclude-standard"]).splitlines()
+        untracked = _run_git(self.root, ["ls-files", "--others"]).splitlines()
         for rel in sorted(untracked):
             norm = rel.strip().strip('"').replace("\\", "/")
             if not norm or _is_ephemeral_path(norm):
@@ -133,6 +137,19 @@ class IsolatedWorkspace:
             if file_path.is_file():
                 untracked_b64[norm] = base64.b64encode(file_path.read_bytes()).decode("ascii")
         return tracked_patch_b64, untracked_b64
+
+    def _resolve_safe_path(self, rel_path: str) -> Path:
+        """Resolve a repository-relative path and reject absolute paths or `..` traversal."""
+        rel = Path(rel_path)
+        if rel.is_absolute() or ".." in rel.parts:
+            raise ValueError(f"Unsafe path in saved patch: {rel_path!r}")
+        resolved_root = self.root.resolve()
+        dest = (resolved_root / rel).resolve()
+        try:
+            dest.relative_to(resolved_root)
+        except ValueError as exc:
+            raise ValueError(f"Path escapes workspace root: {rel_path!r}") from exc
+        return dest
 
     def apply_lossless_patch(
         self,
@@ -151,7 +168,7 @@ class IsolatedWorkspace:
             )
 
         for rel_path, b64_content in untracked_files_b64.items():
-            dest = self.root / rel_path
+            dest = self._resolve_safe_path(rel_path)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(base64.b64decode(b64_content.encode("ascii")))
 
@@ -253,9 +270,15 @@ class IsolatedWorkspace:
             )
 
         for rel_path, body in raw_new_files:
-            dest = self.root / rel_path
+            dest = self._resolve_safe_path(rel_path)
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_text(body, encoding="utf-8")
+
+
+def compute_fingerprint_digest(file_fingerprint: dict[str, str]) -> str:
+    """Compute a single deterministic SHA-256 hash over a canonical file fingerprint mapping."""
+    payload = "\n".join(f"{path}:{digest}" for path, digest in sorted(file_fingerprint.items()))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 def _is_ephemeral_path(posix_path: str) -> bool:

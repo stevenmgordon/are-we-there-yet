@@ -2,16 +2,19 @@
 
 An open-source harness for **evaluating coding-agent orchestration strategies**—measuring whether adding outcome contracts, independent verification, and retry loops actually improves reliability, and quantifying the **False-Rejection Tax** you pay when a verifier rejects already-working code.
 
-> **Controlled v3 Study (75 live 5-strategy trials + 30 SHA-256-verified frozen-patch replays + 46 spec-anchored adjudications — all traces committed):** See [benchmarks/v3/RESULTS.md](benchmarks/v3/RESULTS.md) (and earlier pilots [v2](benchmarks/v2/RESULTS.md), [v1](benchmarks/v1/RESULTS.md)).
+> **Controlled v3 Study (75 live 5-strategy trials + 30 SHA-256-verified frozen-patch replays + 47 reconciled adjudications + executable symmetric cross-arm probes):** See [benchmarks/v3/RESULTS.md](benchmarks/v3/RESULTS.md) (and earlier pilots [v2](benchmarks/v2/RESULTS.md), [v1](benchmarks/v1/RESULTS.md)).
 
 ![are-we-there-yet (awty) v3 5-Strategy Benchmark Chart](benchmarks/v3/chart.svg)
 
 ## Key Finding From Study v3
 
-Testing five orchestration strategies on Hard-5 (`k=3`, `gpt-5.6-luna` implementer) surfaced a counter-intuitive result that disappears if you only track hidden-grader pass rate:
+Across **75 live trials** (`k=3` × Hard-5, `gpt-5.6-luna` implementer) comparing five orchestration strategies, adding a blocking frontier verifier (`gpt-6.3-astra`) kept raw hidden-grader Candidate Pass at **80.0% (12/15)** yet collapsed **Certified Success** (shipped work) from **11/15 (`baseline`) to 1/15 (`verified`)**.
 
-1. **Candidate Pass hides orchestration collapse:** Adding a cross-tier frontier verifier (`gpt-6.3-astra`) kept hidden-grader Candidate Pass at **73.3% (11/15)**, yet collapsed **Certified Success** to **6.7% (1/15)** (`[1.2%, 29.8%]` 95% Wilson CI) because the verifier rejected 10/11 passing patches—whereas same-model `self_review` delivered **73.3% Certified Success** with **0% False Certifications** and **0% Unnecessary Rejections**.
-2. **Automated benchmarks invert verifier rankings:** On 15 identical SHA-256-verified frozen patches, raw automated grading rated `gpt-5.6-luna` higher than `gpt-6.3-astra` (`42.9%` vs. `23.1%` precision). After auditing all 46 contested rejections against the written specs ([adjudications.jsonl](benchmarks/v3/adjudications.jsonl)), **78% were genuine hidden-grader-blind bugs** (Node.js `toString("ascii")` high-bit masking, 1 MiB `Buffer.subarray` retention, `asyncio` SWR negative-tombstone races, `"sha256": null` WAL corruption). Adjudicated precision flipped decisively: **`gpt-6.3-astra` hit 84.6% precision at 2× lower latency and 40% fewer tokens than `gpt-5.6-luna` (57.1%)**—while still triggering a blocking "perfectionism trap" on Attempt 2.
+Auditing the disagreements—and running the same **13 executable spec probes symmetrically across all 5 arms** ([audit_probes.py](benchmarks/v3/audit_probes.py))—uncovered the deeper measurement trap:
+
+1. **Hidden tests missed real defects in approved patches across *every* arm:** **7/11** `baseline` certified patches, **7/10** `contracts` certified patches, and **6/11** `self_review` certified patches contained reproducible spec defects missed by our hidden test suite (Node.js `Buffer.toString("ascii")` high-bit masking `0xB2 -> '2'`, 1 MiB backing-buffer retention, `asyncio` SWR negative-tombstone overwrites, `"sha256": null` WAL deletion bypass, startup crashes on corrupted surrogates/array ops).
+2. **Independent verification genuinely fixed those defects—then still withheld delivery:** Attempt-2 repairs in `verified` drove **probe-clean candidates to `10/15`** (2× every other arm), yet binary pass/fail gating still withheld 9 of 10 clean candidates (`1/15` Certified Success).
+3. **One-sided adjudication breaks evals:** Replaying the exact same 15 frozen `baseline` patches through `gpt-5.6-luna` vs. `gpt-6.3-astra` showed why ground truth must propagate **per patch** across every reviewer: propagating defect judgments lowered `luna`'s adjudicated recall from `100%` to **`44.4%`** (`4/9`), while flagging that `astra` rejected `13/13` completed replays (making binary precision equal to the sample's defect base rate). Full caveats, Task-10 breakdown, and reproducible scripts are in [benchmarks/v3/RESULTS.md](benchmarks/v3/RESULTS.md).
 
 ## Why `are-we-there-yet` Exists
 

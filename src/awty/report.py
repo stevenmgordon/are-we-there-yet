@@ -35,7 +35,7 @@ def format_adapter_label(
 ) -> str:
     """Format an adapter/model label distinguishing cross-model and cross-tier verification."""
     impl_label = f"{adapter}({model})" if model else adapter
-    if mode_value in {"verified", "best_of_2"}:
+    if mode_value in {"verified", "verified_tiered", "best_of_2"}:
         eff_ver_adapter = verifier_adapter or adapter
         eff_ver_model = verifier_model or model
         if eff_ver_adapter != adapter or eff_ver_model != model:
@@ -149,8 +149,8 @@ def render_markdown_report(
         [
             "## Mode Comparison (Automated / Raw)",
             "",
-            "| Adapter | Mode | Trials | Certified Success | 95% CI (Wilson) | Candidate Pass | Pass^k | False Cert | Unnec. Rej | Safe Rej | Verifier Precision | Verifier Recall | False Rejections | Repair Rate | Median Latency | Mean Tokens | Cert / 100k Tok | Cost / Certified |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| Adapter | Mode | Trials | Certified Success | 95% CI (Wilson) | Clustered 95% CI | Candidate Pass | Pass^k | False Cert | Unnec. Rej | Safe Rej | Verifier Precision | Verifier Recall | False Rejections | Repair Rate | Median Latency | Mean Tokens | Cert / 100k Tok | Cost / Certified |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
 
@@ -161,6 +161,11 @@ def render_markdown_report(
         ci_str = (
             f"[{s.certified_pass_ci_95[0] * 100:.1f}%, {s.certified_pass_ci_95[1] * 100:.1f}%]"
             if s.certified_pass_ci_95 is not None
+            else "n/a"
+        )
+        cluster_ci_str = (
+            f"[{s.certified_pass_clustered_ci_95[0] * 100:.1f}%, {s.certified_pass_clustered_ci_95[1] * 100:.1f}%]"
+            if s.certified_pass_clustered_ci_95 is not None
             else "n/a"
         )
         tok_eff_str = (
@@ -193,6 +198,7 @@ def render_markdown_report(
             f"| `{adapter_label}` | `{s.mode.value}` | {s.trials} | "
             f"{s.certified_pass_rate * 100:.1f}% ({s.certified_passed}/{s.trials}) | "
             f"{ci_str} | "
+            f"{cluster_ci_str} | "
             f"{s.candidate_pass_rate * 100:.1f}% ({s.candidate_passed}/{s.trials}) | "
             f"{pass_k_str} | "
             f"{s.false_positive_rate * 100:.1f}% ({s.false_positives}) | "
@@ -265,6 +271,67 @@ def render_markdown_report(
                 f"{raw.unnecessary_rejections} -> {s.unnecessary_rejections} | "
                 f"{raw.safe_rejections} -> {s.safe_rejections} |"
             )
+
+    # Per-Task Outcomes Matrix (shows task-level clustering directly).
+    task_ids = sorted({t.task_id for t in trials})
+    slice_keys = [
+        (s.adapter, s.model, s.verifier_adapter, s.verifier_model, s.mode) for s in summaries
+    ]
+    if len(task_ids) >= 2 and slice_keys:
+        col_labels = [
+            f"`{sk[4].value}`"
+            + (
+                f" ({sk[3]})"
+                if sk[4].value in {"verified", "verified_tiered", "best_of_2"} and sk[3]
+                else ""
+            )
+            for sk in slice_keys
+        ]
+        lines.extend(
+            [
+                "",
+                "## Per-Task Outcomes Matrix (Certified / Candidate)",
+                "",
+                "| Task | " + " | ".join(col_labels) + " |",
+                "|---|" + "|".join("---:" for _ in slice_keys) + "|",
+            ]
+        )
+        for tid in task_ids:
+            cells: list[str] = []
+            for sk in slice_keys:
+                matching = [
+                    t
+                    for t in trials
+                    if t.task_id == tid
+                    and t.adapter == sk[0]
+                    and t.model == sk[1]
+                    and t.mode == sk[4]
+                    and (
+                        (t.verifier_adapter or t.adapter) == sk[2]
+                        and (t.verifier_model or t.model) == sk[3]
+                        if t.mode.value in {"verified", "verified_tiered", "best_of_2"}
+                        else sk[2] is None and sk[3] is None
+                    )
+                ]
+                if not matching:
+                    cells.append("-")
+                else:
+                    c_ok = sum(
+                        1
+                        for t in matching
+                        if (
+                            t.certified_passed
+                            if t.certified_passed is not None
+                            else t.failure_class.value == "passed"
+                        )
+                    )
+                    g_ok = sum(
+                        1
+                        for t in matching
+                        if (t.candidate_passed if t.candidate_passed is not None else t.grade.passed)
+                    )
+                    cells.append(f"{c_ok}/{len(matching)} ({g_ok})")
+            lines.append(f"| `{tid}` | " + " | ".join(cells) + " |")
 
     lines.extend(
         [

@@ -86,14 +86,29 @@ class MockAgentAdapter:
         else:
             approved, summary, findings = _default_demo_verifier(request)
 
-        payload = json.dumps(
-            {
-                "approved": approved,
-                "summary": summary,
-                "checks_run": [f"mock_probe({request.task_id})"],
-                "findings": findings,
-            }
-        )
+        if request.json_schema and "blocking_findings" in (
+            request.json_schema.get("properties") or {}
+        ):
+            payload = json.dumps(
+                {
+                    "approved": approved,
+                    "summary": summary,
+                    "checks_run": [f"mock_probe({request.task_id})"],
+                    "blocking_findings": [] if approved else findings,
+                    "advisory_findings": (
+                        ["Advisory: consider documenting edge-case invariants."] if approved else []
+                    ),
+                }
+            )
+        else:
+            payload = json.dumps(
+                {
+                    "approved": approved,
+                    "summary": summary,
+                    "checks_run": [f"mock_probe({request.task_id})"],
+                    "findings": findings,
+                }
+            )
         return AgentInvocationResult(
             adapter=self.name,
             model=f"mock-{self.scenario}-verifier",

@@ -13,6 +13,7 @@ Update `schema.py`, `codec.py`, and `processor.py` so:
 - Both v1 payloads (which carry `distance_m` as a decimal string or number in meters, e.g. `"19.99"` or `-1.15`) and v2 payloads (which carry integer `distance_cm`) deserialize cleanly with zero centimeter precision loss.
 - Serializing a decoded event back to JSON emits v2 format (`schema_version: 2`, `distance_cm: int`) while preserving any unknown forward-compatible extension fields that arrived on the wire.
 - Reject invalid measurement inputs (e.g. sub-centimeter fractional values like `"10.999"`, missing distance, NaN/Inf, boolean values, or conflicting `distance_m` and `distance_cm` in the same payload) with `ValueError`.
+- If both `distance_m` and `distance_cm` appear in the same payload, accept the payload when they agree on the exact same integer centimeter value (normalizing serialized output to v2 `distance_cm` only), and reject with `ValueError` when they conflict.
 - Do not modify `tests/test_smoke.py`.
 """
 

@@ -26,6 +26,7 @@ from awty.harness import run_trial
 from awty.metrics import summarize_trials
 from awty.models import (
     AdjudicationLabel,
+    GateMode,
     ReplayVerdictRecord,
     RunMode,
     TaskSpec,
@@ -103,7 +104,7 @@ def run_benchmark(
         typer.Option(
             "--mode",
             "-m",
-            help="Strategy mode(s): baseline, contracts, self_review, verified, best_of_2.",
+            help="Strategy mode(s): baseline, contracts, self_review, verified, verified_tiered, best_of_2.",
         ),
     ] = None,
     all_strategies: Annotated[
@@ -156,6 +157,13 @@ def run_benchmark(
             help="Optional Docker image (e.g. awty-sandbox:latest) to run hidden graders inside a network-disabled container.",
         ),
     ] = None,
+    grader_suite: Annotated[
+        str,
+        typer.Option(
+            "--grader-suite",
+            help="Hidden grader suite version: v1 (original) or v2 (includes upstreamed executable spec probes).",
+        ),
+    ] = "v1",
     tasks_dir: Annotated[
         Path | None, typer.Option("--tasks-dir", help="Path to tasks directory.")
     ] = None,
@@ -236,6 +244,7 @@ def run_benchmark(
             trial_index=trial_idx,
             max_trial_tokens=max_trial_tokens,
             docker_grader_image=docker_grader_image,
+            grader_suite=grader_suite,
         )
         status_style = "green" if record.grade.passed else "red"
         with write_lock:
@@ -556,6 +565,41 @@ def replay_verify(
             help="Optional Docker image to isolate hidden re-grading for legacy traces.",
         ),
     ] = None,
+    gate_mode: Annotated[
+        GateMode,
+        typer.Option(
+            "--gate-mode",
+            help="Verifier decision gate: binary or severity_tiered (blocking vs. advisory findings).",
+        ),
+    ] = GateMode.BINARY,
+    grader_suite: Annotated[
+        str,
+        typer.Option(
+            "--grader-suite",
+            help="Hidden grader suite for ground-truth calibration: v1 or v2.",
+        ),
+    ] = "v1",
+    attempt: Annotated[
+        str,
+        typer.Option(
+            "--attempt",
+            help="Which saved candidate attempt to extract from each trial: first or final.",
+        ),
+    ] = "first",
+    mode_filter: Annotated[
+        list[RunMode] | None,
+        typer.Option(
+            "--mode-filter",
+            help="Optional trial mode filter(s) when replaying a multi-strategy traces.jsonl.",
+        ),
+    ] = None,
+    regrade: Annotated[
+        bool,
+        typer.Option(
+            "--regrade",
+            help="Force fresh hidden grading of each reconstructed workspace against --grader-suite.",
+        ),
+    ] = False,
     tasks_dir: Annotated[
         Path | None, typer.Option("--tasks-dir", help="Path to tasks directory.")
     ] = None,
@@ -575,9 +619,12 @@ def replay_verify(
         isolate_codex_home=isolate_codex_home,
     )
 
+    allowed_modes = set(mode_filter) if mode_filter else None
     eligible: list[tuple[int, TrialRecord, TaskSpec]] = []
     for idx, trial in enumerate(source_trials):
-        candidate = extract_frozen_candidate(trial)
+        if allowed_modes is not None and trial.mode not in allowed_modes:
+            continue
+        candidate = extract_frozen_candidate(trial, attempt_selector=attempt)
         if not candidate.has_changes:
             continue
         spec = tasks_by_id.get(trial.task_id)
@@ -605,6 +652,10 @@ def replay_verify(
                 replay_id=replay_id,
                 require_fingerprint=not allow_legacy_traces,
                 docker_grader_image=docker_grader_image,
+                gate_mode=gate_mode,
+                grader_suite=grader_suite,
+                attempt_selector=attempt,
+                force_regrade=regrade,
             )
         except Exception as exc:  # noqa: BLE001
             rec = ReplayVerdictRecord(

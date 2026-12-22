@@ -19,16 +19,20 @@ from awty.adjudication import apply_adjudications_to_replays
 from awty.contract import evaluate_contract
 from awty.grader import grade_workspace
 from awty.harness import (
+    TIERED_VERIFIER_JSON_SCHEMA,
     VERIFIER_JSON_SCHEMA,
+    build_tiered_verifier_prompt,
     build_verifier_prompt,
     compute_verifier_calibration,
     is_verifier_infra_error,
+    parse_tiered_verifier_verdict,
     parse_verifier_verdict,
 )
 from awty.metrics import summarize_replay_verdicts
 from awty.models import (
     AdjudicationRecord,
     AgentRole,
+    GateMode,
     ReplayVerdictRecord,
     RunMode,
     TaskSpec,
@@ -48,17 +52,25 @@ class FrozenCandidate:
     template_fingerprint: dict[str, str] | None
     candidate_fingerprint: dict[str, str] | None
     recorded_ground_truth: bool | None
+    source_attempt: int = 1
 
     @property
     def has_changes(self) -> bool:
         return bool(self.tracked_patch_b64 or self.untracked_files_b64 or self.attempt_diff.strip())
 
 
-def extract_frozen_candidate(trial: TrialRecord) -> FrozenCandidate:
-    """Return lossless candidate snapshot for Attempt 1 (or the selected candidate for best_of_2)."""
+def extract_frozen_candidate(
+    trial: TrialRecord,
+    *,
+    attempt_selector: str = "first",
+) -> FrozenCandidate:
+    """Return lossless candidate snapshot for Attempt 1 (`first`) or the final attempt (`final`)."""
+    if attempt_selector not in {"first", "final"}:
+        raise ValueError(f"Unknown attempt_selector: {attempt_selector!r} (expected 'first' or 'final')")
     target_att = None
     if trial.attempts:
-        target_att = trial.attempts[-1] if trial.mode == RunMode.BEST_OF_2 else trial.attempts[0]
+        use_final = attempt_selector == "final" or trial.mode == RunMode.BEST_OF_2
+        target_att = trial.attempts[-1] if use_final else trial.attempts[0]
 
     if target_att is not None and (
         target_att.tracked_patch_b64 is not None
@@ -66,7 +78,8 @@ def extract_frozen_candidate(trial: TrialRecord) -> FrozenCandidate:
         or target_att.attempt_diff.strip()
     ):
         gt = target_att.shadow_grade_passed
-        if gt is None and len(trial.attempts) == 1 and not target_att.implementer.timed_out:
+        is_last = target_att is trial.attempts[-1]
+        if gt is None and is_last and not target_att.implementer.timed_out:
             gt = trial.grade.passed
         return FrozenCandidate(
             attempt_diff=target_att.attempt_diff,
@@ -75,6 +88,7 @@ def extract_frozen_candidate(trial: TrialRecord) -> FrozenCandidate:
             template_fingerprint=target_att.template_fingerprint or trial.template_fingerprint,
             candidate_fingerprint=target_att.candidate_fingerprint,
             recorded_ground_truth=gt,
+            source_attempt=target_att.attempt,
         )
 
     if trial.final_diff.strip():
@@ -86,6 +100,7 @@ def extract_frozen_candidate(trial: TrialRecord) -> FrozenCandidate:
             template_fingerprint=trial.template_fingerprint,
             candidate_fingerprint=trial.final_fingerprint,
             recorded_ground_truth=gt,
+            source_attempt=len(trial.attempts) or 1,
         )
 
     return FrozenCandidate(
@@ -95,6 +110,7 @@ def extract_frozen_candidate(trial: TrialRecord) -> FrozenCandidate:
         template_fingerprint=trial.template_fingerprint,
         candidate_fingerprint=trial.final_fingerprint,
         recorded_ground_truth=None,
+        source_attempt=len(trial.attempts) or 1,
     )
 
 
@@ -107,6 +123,9 @@ def _error_record(
     error: str,
     duration: float,
     ground_truth_passed: bool | None = None,
+    gate_mode: GateMode = GateMode.BINARY,
+    grader_suite: str = "v1",
+    source_attempt: int = 1,
 ) -> ReplayVerdictRecord:
     return ReplayVerdictRecord(
         replay_id=replay_id,
@@ -117,6 +136,9 @@ def _error_record(
         source_model=trial.model,
         verifier_adapter=verifier_adapter_name,
         verifier_model=verifier_model,
+        gate_mode=gate_mode,
+        grader_suite=grader_suite,
+        source_attempt=source_attempt,
         ground_truth_passed=ground_truth_passed,
         fingerprint_verified=False,
         verdict=None,
@@ -136,9 +158,13 @@ def replay_verify_trial(
     replay_id: str | None = None,
     require_fingerprint: bool = True,
     docker_grader_image: str | None = None,
+    gate_mode: GateMode = GateMode.BINARY,
+    grader_suite: str = "v1",
+    attempt_selector: str = "first",
+    force_regrade: bool = False,
 ) -> ReplayVerdictRecord:
     """Reconstruct a frozen candidate patch in a fresh workspace and run a verifier on it."""
-    candidate = extract_frozen_candidate(trial)
+    candidate = extract_frozen_candidate(trial, attempt_selector=attempt_selector)
     eff_replay_id = replay_id or uuid.uuid4().hex[:10]
     started = time.perf_counter()
 
@@ -153,6 +179,9 @@ def replay_verify_trial(
                 "pass require_fingerprint=False / --allow-legacy-traces to replay without SHA-256 verification."
             ),
             duration=round(time.perf_counter() - started, 3),
+            gate_mode=gate_mode,
+            grader_suite=grader_suite,
+            source_attempt=candidate.source_attempt,
         )
 
     with create_isolated_workspace(task.workspace_template_dir) as workspace:
@@ -166,6 +195,9 @@ def replay_verify_trial(
                     verifier_model=verifier_model,
                     error="Task template fingerprint mismatch: current task workspace differs from trace baseline.",
                     duration=round(time.perf_counter() - started, 3),
+                    gate_mode=gate_mode,
+                    grader_suite=grader_suite,
+                    source_attempt=candidate.source_attempt,
                 )
 
         try:
@@ -184,6 +216,9 @@ def replay_verify_trial(
                 verifier_model=verifier_model,
                 error=f"Failed to reconstruct candidate patch: {exc}",
                 duration=round(time.perf_counter() - started, 3),
+                gate_mode=gate_mode,
+                grader_suite=grader_suite,
+                source_attempt=candidate.source_attempt,
             )
 
         fingerprint_verified = False
@@ -198,28 +233,55 @@ def replay_verify_trial(
                     verifier_model=verifier_model,
                     error="Reconstructed workspace SHA-256 fingerprint does not match original candidate.",
                     duration=round(time.perf_counter() - started, 3),
+                    gate_mode=gate_mode,
+                    grader_suite=grader_suite,
+                    source_attempt=candidate.source_attempt,
                 )
             fingerprint_verified = True
             patch_hash = compute_fingerprint_digest(reconstructed_fp)
 
         contract_res = evaluate_contract(task, workspace)
 
-        # Reuse recorded ground truth ONLY when candidate reconstruction is SHA-256 verified.
-        if fingerprint_verified and candidate.recorded_ground_truth is not None:
+        # Reuse recorded ground truth ONLY when SHA-256 verified AND grader suite matches.
+        same_suite = grader_suite == trial.grader_suite
+        if (
+            fingerprint_verified
+            and same_suite
+            and not force_regrade
+            and candidate.recorded_ground_truth is not None
+        ):
             gt_passed = candidate.recorded_ground_truth
         else:
-            grade = grade_workspace(task, workspace, docker_grader_image=docker_grader_image)
+            grade = grade_workspace(
+                task,
+                workspace,
+                docker_grader_image=docker_grader_image,
+                grader_suite=grader_suite,
+            )
             gt_passed = False if task.expect_blocked and candidate.has_changes else grade.passed
 
         pre_fp = workspace.fingerprint()
         pre_snap = workspace.snapshot()
-        ver_prompt = build_verifier_prompt(
-            task,
-            diff_text=workspace.diff_text(),
-            changed_files=contract_res.changed_files,
-            contract=contract_res,
-            custom_guidance=verifier_guidance,
-        )
+        is_tiered = gate_mode == GateMode.SEVERITY_TIERED
+        if is_tiered:
+            ver_prompt = build_tiered_verifier_prompt(
+                task,
+                diff_text=workspace.diff_text(),
+                changed_files=contract_res.changed_files,
+                contract=contract_res,
+                custom_guidance=verifier_guidance,
+            )
+            ver_schema = TIERED_VERIFIER_JSON_SCHEMA
+        else:
+            ver_prompt = build_verifier_prompt(
+                task,
+                diff_text=workspace.diff_text(),
+                changed_files=contract_res.changed_files,
+                contract=contract_res,
+                custom_guidance=verifier_guidance,
+            )
+            ver_schema = VERIFIER_JSON_SCHEMA
+
         ver_inv = verifier_adapter.run(
             AgentRequest(
                 task_id=task.id,
@@ -229,10 +291,12 @@ def replay_verify_trial(
                 timeout_seconds=min(task.timeout_seconds, 180),
                 attempt=1,
                 model=verifier_model,
-                json_schema=VERIFIER_JSON_SCHEMA,
+                json_schema=ver_schema,
             )
         )
-        verdict = parse_verifier_verdict(ver_inv)
+        verdict = (
+            parse_tiered_verifier_verdict(ver_inv) if is_tiered else parse_verifier_verdict(ver_inv)
+        )
 
         if workspace.fingerprint() != pre_fp:
             workspace.restore(pre_snap)
@@ -270,6 +334,9 @@ def replay_verify_trial(
         source_model=trial.model,
         verifier_adapter=verifier_adapter.name,
         verifier_model=verifier_model or ver_inv.model,
+        gate_mode=gate_mode,
+        grader_suite=grader_suite,
+        source_attempt=candidate.source_attempt,
         ground_truth_passed=gt_passed,
         fingerprint_verified=fingerprint_verified,
         patch_fingerprint_hash=patch_hash,
@@ -314,25 +381,32 @@ def render_replay_markdown(
     stats = summarize_replay_verdicts(records)
     prec = stats["precision"]
     rec = stats["recall"]
+    f1 = stats["f1"]
     frr = stats["false_rejection_rate"]
     prec_str = f"{prec * 100:.1f}%" if isinstance(prec, float) else "n/a"
     rec_str = f"{rec * 100:.1f}%" if isinstance(rec, float) else "n/a"
+    f1_str = f"{f1 * 100:.1f}%" if isinstance(f1, float) else "n/a"
     frr_str = f"{frr * 100:.1f}%" if isinstance(frr, float) else "n/a"
+    gate_modes = sorted({r.gate_mode.value for r in records})
+    suites = sorted({r.grader_suite for r in records})
 
     lines = [
         "# are-we-there-yet (awty) Frozen-Patch Verifier Replay Report",
         "",
         f"Replayed candidate patches: **{stats['total']}** "
         f"(SHA-256 fingerprint verified: **{stats['fingerprint_verified']}**, "
-        f"reconstruction errors: **{stats['reconstruction_errors']}**)",
+        f"reconstruction errors: **{stats['reconstruction_errors']}**, "
+        f"gate mode: `{', '.join(gate_modes) or 'binary'}`, "
+        f"grader suite: `{', '.join(suites) or 'v1'}`)",
         "",
         "## Verifier Calibration Summary (Automated / Raw)",
         "",
-        "| True Catch (TP) | False Rejection (FP) | False Miss (FN) | True Approve (TN) | Infra Errors | Recon Errors | Precision | Recall | False-Rejection Rate | Median Latency | Mean Tokens |",
-        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| True Catch (TP) | False Rejection (FP) | False Miss (FN) | True Approve (TN) | Infra Errors | Recon Errors | Precision | Recall | F1 | False-Rejection Rate | Advisory Approvals | Gate Rescued | Median Latency | Mean Tokens |",
+        "|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         f"| {stats['true_catch']} | {stats['false_rejection']} | {stats['false_miss']} | "
         f"{stats['true_approve']} | {stats['infra_errors']} | {stats['reconstruction_errors']} | "
-        f"{prec_str} | {rec_str} | {frr_str} | "
+        f"{prec_str} | {rec_str} | {f1_str} | {frr_str} | "
+        f"{stats['advisory_only_approvals']} | {stats['gate_rescued_approvals']} | "
         f"{stats['median_duration_seconds']:.2f}s | {stats['mean_tokens']:,.0f} |",
     ]
 

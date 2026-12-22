@@ -16,7 +16,15 @@ class RunMode(StrEnum):
     CONTRACTS = "contracts"
     SELF_REVIEW = "self_review"
     VERIFIED = "verified"
+    VERIFIED_TIERED = "verified_tiered"
     BEST_OF_2 = "best_of_2"
+
+
+class GateMode(StrEnum):
+    """Decision policy applied to verifier findings."""
+
+    BINARY = "binary"
+    SEVERITY_TIERED = "severity_tiered"
 
 
 class AgentRole(StrEnum):
@@ -95,6 +103,21 @@ class TaskSpec(BaseModel):
     def hidden_grader_dir(self) -> Path:
         return self.task_dir / "hidden_grader"
 
+    def hidden_grader_dir_for_suite(self, suite: str = "v1") -> Path:
+        """Resolve hidden grader directory for the requested suite (`v1` or `v2`).
+
+        `v2` uses `hidden_grader_v2/` when present (upstreamed executable spec probes)
+        and falls back to `hidden_grader/` for tasks without a separate v2 grader.
+        """
+        if suite == "v2":
+            v2_dir = self.task_dir / "hidden_grader_v2"
+            if v2_dir.is_dir():
+                return v2_dir
+            return self.hidden_grader_dir
+        if suite == "v1":
+            return self.hidden_grader_dir
+        raise ValueError(f"Unknown grader suite: {suite!r} (expected 'v1' or 'v2')")
+
 
 class TokenUsage(BaseModel):
     """Normalized token, prompt-cache, and cost accounting across agent adapters."""
@@ -166,6 +189,10 @@ class VerifierVerdict(BaseModel):
     summary: str
     checks_run: list[str] = Field(default_factory=list)
     findings: list[str] = Field(default_factory=list)
+    gate_mode: GateMode = GateMode.BINARY
+    blocking_findings: list[str] = Field(default_factory=list)
+    advisory_findings: list[str] = Field(default_factory=list)
+    raw_model_approved: bool | None = None
     verifier_mutated_workspace: bool = False
     protocol_error: str | None = None
     invocation: AgentInvocationResult
@@ -232,6 +259,7 @@ class TrialRecord(BaseModel):
     token_budget_limit: int | None = None
     budget_exceeded: bool = False
     adjudicated_excluded: bool = False
+    grader_suite: str = "v1"
 
 
 class ReplayVerdictRecord(BaseModel):
@@ -246,6 +274,9 @@ class ReplayVerdictRecord(BaseModel):
     source_model: str | None = None
     verifier_adapter: str
     verifier_model: str | None = None
+    gate_mode: GateMode = GateMode.BINARY
+    grader_suite: str = "v1"
+    source_attempt: int = 1
     ground_truth_passed: bool | None = None
     fingerprint_verified: bool = False
     patch_fingerprint_hash: str | None = None
@@ -292,9 +323,13 @@ class ModeMetrics(BaseModel):
     candidate_passed: int = 0
     candidate_pass_rate: float = 0.0
     candidate_pass_ci_95: tuple[float, float] | None = None
+    candidate_pass_clustered_ci_95: tuple[float, float] | None = None
     certified_passed: int = 0
     certified_pass_rate: float = 0.0
     certified_pass_ci_95: tuple[float, float] | None = None
+    certified_pass_clustered_ci_95: tuple[float, float] | None = None
+    advisory_only_approvals: int = 0
+    gate_rescued_approvals: int = 0
     pass_all_k_rate: float | None = None
     consistency_k: int | None = None
     pass_all_k_tasks_covered: int = 0

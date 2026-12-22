@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import random
 from collections import Counter, defaultdict
 
 from awty.models import (
@@ -47,6 +48,33 @@ def _wilson_ci(
     return (low, high)
 
 
+def _clustered_bootstrap_ci(
+    by_task: dict[str, list[bool]],
+    *,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> tuple[float, float] | None:
+    """Compute a deterministic task-clustered block-bootstrap 95% CI when >= 2 task clusters exist."""
+    clusters = [outcomes for outcomes in by_task.values() if outcomes]
+    num_clusters = len(clusters)
+    if num_clusters < 2:
+        return None
+    rng = random.Random(seed)
+    rates: list[float] = []
+    for _ in range(n_boot):
+        sampled_passes = 0
+        sampled_total = 0
+        for _ in range(num_clusters):
+            cluster = clusters[rng.randrange(num_clusters)]
+            sampled_passes += sum(1 for ok in cluster if ok)
+            sampled_total += len(cluster)
+        rates.append(sampled_passes / sampled_total if sampled_total > 0 else 0.0)
+    rates.sort()
+    low = round(rates[int(0.025 * (n_boot - 1))], 4)
+    high = round(rates[int(0.975 * (n_boot - 1))], 4)
+    return (low, high)
+
+
 def summarize_trials(
     trials: list[TrialRecord],
     *,
@@ -72,7 +100,7 @@ def summarize_trials(
     for trial in trials:
         ver_name: str | None = None
         ver_model: str | None = None
-        if trial.mode in {RunMode.VERIFIED, RunMode.BEST_OF_2}:
+        if trial.mode in {RunMode.VERIFIED, RunMode.VERIFIED_TIERED, RunMode.BEST_OF_2}:
             ver_name = trial.verifier_adapter or trial.adapter
             ver_model = trial.verifier_model or trial.model
         grouped[(trial.adapter, trial.model, ver_name, ver_model, trial.mode)].append(trial)
@@ -117,15 +145,18 @@ def summarize_trials(
         repaired = sum(1 for t in group if t.repaired_after_verifier)
         regressed_fp = sum(1 for t in group if t.regressed_after_false_rejection)
 
-        # Pass^k consistency over certified successes without silent selection bias.
+        # Pass^k consistency & task-clustered CIs without silent selection bias.
         by_task: dict[str, list[bool]] = defaultdict(list)
+        cand_by_task: dict[str, list[bool]] = defaultdict(list)
         for t in group:
             is_cert = (
                 t.certified_passed
                 if t.certified_passed is not None
                 else t.failure_class == FailureClass.PASSED
             )
+            is_cand = t.candidate_passed if t.candidate_passed is not None else t.grade.passed
             by_task[t.task_id].append(is_cert)
+            cand_by_task[t.task_id].append(is_cand)
 
         total_tasks = len(by_task)
         pass_all_k_rate: float | None = None
@@ -153,8 +184,10 @@ def summarize_trials(
                 consistency_k = common_k
                 covered_tasks = total_tasks
 
-        # Verifier confusion matrix across all shadow-graded verifier decisions.
+        # Verifier confusion matrix & severity-tiered telemetry across verifier decisions.
         tp = fp = fn = 0
+        advisory_only_approvals = 0
+        gate_rescued_approvals = 0
         for t in group:
             for att in t.attempts:
                 if att.verifier_calibration == VerifierCalibrationClass.TRUE_CATCH:
@@ -163,6 +196,11 @@ def summarize_trials(
                     fp += 1
                 elif att.verifier_calibration == VerifierCalibrationClass.FALSE_MISS:
                     fn += 1
+                if att.verifier is not None and att.verifier.approved:
+                    if att.verifier.advisory_findings and not att.verifier.blocking_findings:
+                        advisory_only_approvals += 1
+                    if att.verifier.raw_model_approved is False:
+                        gate_rescued_approvals += 1
 
         verifier_precision = round(tp / (tp + fp), 4) if (tp + fp) > 0 else None
         verifier_recall = round(tp / (tp + fn), 4) if (tp + fn) > 0 else None
@@ -177,7 +215,12 @@ def summarize_trials(
         caught_real_failures = sum(
             1 for t in group if t.verifier_caught_issue or t.contract_caught_issue
         )
-        has_repair_loop = mode in {RunMode.CONTRACTS, RunMode.SELF_REVIEW, RunMode.VERIFIED}
+        has_repair_loop = mode in {
+            RunMode.CONTRACTS,
+            RunMode.SELF_REVIEW,
+            RunMode.VERIFIED,
+            RunMode.VERIFIED_TIERED,
+        }
         repair_rate = (
             round(repaired / caught_real_failures, 4)
             if has_repair_loop and caught_real_failures > 0
@@ -221,9 +264,13 @@ def summarize_trials(
                 candidate_passed=candidate_passed,
                 candidate_pass_rate=candidate_rate,
                 candidate_pass_ci_95=_wilson_ci(candidate_passed, n),
+                candidate_pass_clustered_ci_95=_clustered_bootstrap_ci(cand_by_task),
                 certified_passed=certified_passed,
                 certified_pass_rate=certified_rate,
                 certified_pass_ci_95=_wilson_ci(certified_passed, n),
+                certified_pass_clustered_ci_95=_clustered_bootstrap_ci(by_task),
+                advisory_only_approvals=advisory_only_approvals,
+                gate_rescued_approvals=gate_rescued_approvals,
                 pass_all_k_rate=pass_all_k_rate,
                 consistency_k=consistency_k,
                 pass_all_k_tasks_covered=covered_tasks,
@@ -267,12 +314,19 @@ def summarize_trials(
 def summarize_replay_verdicts(records: list[ReplayVerdictRecord]) -> dict[str, object]:
     """Compute verifier calibration summary over frozen-patch replay verdicts."""
     tp = fp = fn = tn = infra = excluded = recon_errors = fp_verified = 0
+    advisory_only_approvals = gate_rescued_approvals = 0
     for rec in records:
         if rec.fingerprint_verified:
             fp_verified += 1
         if rec.verdict is None:
             recon_errors += 1
-        elif rec.adjudicated_excluded:
+            continue
+        if rec.verdict.approved:
+            if rec.verdict.advisory_findings and not rec.verdict.blocking_findings:
+                advisory_only_approvals += 1
+            if rec.verdict.raw_model_approved is False:
+                gate_rescued_approvals += 1
+        if rec.adjudicated_excluded:
             excluded += 1
         elif rec.verifier_calibration == VerifierCalibrationClass.TRUE_CATCH:
             tp += 1
@@ -289,6 +343,11 @@ def summarize_replay_verdicts(records: list[ReplayVerdictRecord]) -> dict[str, o
     tokens = [r.usage.total_tokens for r in records]
     precision = round(tp / (tp + fp), 4) if (tp + fp) > 0 else None
     recall = round(tp / (tp + fn), 4) if (tp + fn) > 0 else None
+    f1 = (
+        round((2.0 * precision * recall) / (precision + recall), 4)
+        if precision is not None and recall is not None and (precision + recall) > 0
+        else None
+    )
     false_rejection_rate = round(fp / (fp + tn), 4) if (fp + tn) > 0 else None
 
     return {
@@ -303,7 +362,10 @@ def summarize_replay_verdicts(records: list[ReplayVerdictRecord]) -> dict[str, o
         "reconstruction_errors": recon_errors,
         "precision": precision,
         "recall": recall,
+        "f1": f1,
         "false_rejection_rate": false_rejection_rate,
+        "advisory_only_approvals": advisory_only_approvals,
+        "gate_rescued_approvals": gate_rescued_approvals,
         "median_duration_seconds": _percentile(durations, 0.50),
         "mean_tokens": round(sum(tokens) / len(tokens), 1) if tokens else 0.0,
     }

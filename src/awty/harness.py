@@ -20,6 +20,7 @@ from awty.models import (
     AttemptTrace,
     ContractCheckResult,
     FailureClass,
+    GateMode,
     GradeResult,
     RunMode,
     TaskSpec,
@@ -42,6 +43,19 @@ VERIFIER_JSON_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+TIERED_VERIFIER_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "approved": {"type": "boolean"},
+        "summary": {"type": "string"},
+        "checks_run": {"type": "array", "items": {"type": "string"}},
+        "blocking_findings": {"type": "array", "items": {"type": "string"}},
+        "advisory_findings": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["approved", "summary", "checks_run", "blocking_findings", "advisory_findings"],
+    "additionalProperties": False,
+}
+
 SELECTOR_JSON_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -55,7 +69,12 @@ SELECTOR_JSON_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-_VERIFIER_MODES = {RunMode.SELF_REVIEW, RunMode.VERIFIED, RunMode.BEST_OF_2}
+_VERIFIER_MODES = {
+    RunMode.SELF_REVIEW,
+    RunMode.VERIFIED,
+    RunMode.VERIFIED_TIERED,
+    RunMode.BEST_OF_2,
+}
 
 
 def build_implementer_prompt(
@@ -145,6 +164,64 @@ def build_verifier_prompt(
             "List every command or repro probe you executed in `checks_run`.",
             scope_rule,
             "Approve if the diff genuinely satisfies all specification requirements and realistic edge cases without fabricating behavior.",
+        ]
+    )
+    return "\n".join(lines).strip() + "\n"
+
+
+def build_tiered_verifier_prompt(
+    task: TaskSpec,
+    *,
+    diff_text: str,
+    changed_files: list[str],
+    contract: ContractCheckResult,
+    custom_guidance: str | None = None,
+) -> str:
+    """Build a fresh-context severity-tiered verifier prompt separating blocking vs. advisory findings."""
+    diff_excerpt = diff_text[:12000] if diff_text else "(empty diff)"
+    lines = [
+        "# Independent Severity-Tiered Verification Review",
+        "You are an independent read-only verifier. Do NOT trust self-reported claims and do NOT modify any files.",
+        "Inspect the workspace, review the git diff critically against the specification, and run targeted non-mutating repro probes (e.g. `python -c ...` or `node -e ...`) to verify behavior.",
+        "",
+        "## Severity Classification Rubric (Critical)",
+        "Classify every issue you find into exactly one of two tiers:",
+        "1. `blocking_findings` (MUST fail approval): Reproducible violations of an explicit requirement in the specification, unhandled crashes/exceptions on valid inputs, data loss/corruption, precision drift, wire-compat breaks, or security/integrity bypasses. Every blocking finding MUST cite the concrete failing input or verified code path.",
+        "2. `advisory_findings` (logged for developers, NEVER blocks approval): Stylistic improvements, extra defensive hardening beyond the written specification, minor spec ambiguities where the implementation chose a defensible reading, or theoretical edge cases outside documented bounds.",
+        "",
+        f"## Specification ({task.id}: {task.title})",
+        task.prompt,
+        "",
+        f"## Changed Files ({len(changed_files)})",
+        *(f"- {path}" for path in changed_files),
+        "",
+        "## Deterministic Contract Check",
+        f"- Passed: {contract.passed}",
+    ]
+    if contract.violations:
+        lines.extend(f"- Violation: {v}" for v in contract.violations)
+
+    scope_rule = (
+        custom_guidance.strip()
+        if custom_guidance and custom_guidance.strip()
+        else (
+            "Set `approved: true` whenever `blocking_findings` is empty (even if `advisory_findings` "
+            "is non-empty). Set `approved: false` if and only if `blocking_findings` is non-empty."
+        )
+    )
+
+    lines.extend(
+        [
+            "",
+            "## Candidate Diff",
+            "```diff",
+            diff_excerpt,
+            "```",
+            "",
+            "Return ONLY a JSON object matching:",
+            '{"approved": boolean, "summary": string, "checks_run": string[], "blocking_findings": string[], "advisory_findings": string[]}',
+            "List every command or repro probe you executed in `checks_run`.",
+            scope_rule,
         ]
     )
     return "\n".join(lines).strip() + "\n"
@@ -472,6 +549,109 @@ def parse_verifier_verdict(invocation: AgentInvocationResult) -> VerifierVerdict
         summary=(summary_raw or "").strip() or "No verifier summary provided.",
         checks_run=checks_run,
         findings=findings,
+        gate_mode=GateMode.BINARY,
+        raw_model_approved=approved_raw,
+        invocation=invocation,
+    )
+
+
+def parse_tiered_verifier_verdict(invocation: AgentInvocationResult) -> VerifierVerdict:
+    """Parse strict severity-tiered JSON output and apply deterministic blocking-only gating.
+
+    Gate policy:
+    - If `approved=True` AND `blocking_findings` is non-empty -> protocol error.
+    - Otherwise `effective_approved = len(blocking_findings) == 0` so advisory-only
+      findings are preserved for developers without withholding certification.
+    """
+    if invocation.timed_out or invocation.exit_code != 0:
+        return VerifierVerdict(
+            approved=False,
+            summary=invocation.error or f"Verifier exited with code {invocation.exit_code}",
+            findings=[invocation.error or "Verifier execution failed"],
+            gate_mode=GateMode.SEVERITY_TIERED,
+            invocation=invocation,
+        )
+
+    parsed = _extract_json_dict(invocation.summary)
+    required_keys = {"approved", "summary", "checks_run", "blocking_findings", "advisory_findings"}
+    if parsed is None or not required_keys.issubset(parsed.keys()):
+        missing = (
+            sorted(required_keys - set(parsed.keys()))
+            if parsed is not None
+            else sorted(required_keys)
+        )
+        return VerifierVerdict(
+            approved=False,
+            summary="Malformed tiered verifier output (protocol error).",
+            findings=[f"Tiered verifier JSON missing required schema keys: {', '.join(missing)}."],
+            gate_mode=GateMode.SEVERITY_TIERED,
+            protocol_error=f"Malformed tiered verifier JSON or missing required keys: {', '.join(missing)}.",
+            invocation=invocation,
+        )
+
+    approved_raw = parsed["approved"]
+    if type(approved_raw) is not bool:
+        return VerifierVerdict(
+            approved=False,
+            summary="Invalid tiered verifier schema: 'approved' must be a strict JSON boolean.",
+            findings=[f"Expected boolean for 'approved', got {type(approved_raw).__name__}."],
+            gate_mode=GateMode.SEVERITY_TIERED,
+            protocol_error=f"Invalid 'approved' type: {type(approved_raw).__name__}",
+            invocation=invocation,
+        )
+
+    summary_raw = parsed["summary"]
+    if not isinstance(summary_raw, str):
+        return VerifierVerdict(
+            approved=False,
+            summary="Invalid tiered verifier schema: 'summary' must be a string.",
+            findings=["Expected string for 'summary'."],
+            gate_mode=GateMode.SEVERITY_TIERED,
+            protocol_error=f"Invalid 'summary' type: {type(summary_raw).__name__}",
+            invocation=invocation,
+        )
+
+    for key in ("checks_run", "blocking_findings", "advisory_findings"):
+        val = parsed[key]
+        if not isinstance(val, list) or not all(isinstance(item, str) for item in val):
+            return VerifierVerdict(
+                approved=False,
+                summary=f"Invalid tiered verifier schema: '{key}' must be a list of strings.",
+                findings=[f"Expected string array for '{key}'."],
+                gate_mode=GateMode.SEVERITY_TIERED,
+                protocol_error=f"Invalid '{key}' schema.",
+                invocation=invocation,
+            )
+
+    checks_run = [item.strip() for item in parsed["checks_run"] if item.strip()]
+    blocking = [item.strip() for item in parsed["blocking_findings"] if item.strip()]
+    advisory = [item.strip() for item in parsed["advisory_findings"] if item.strip()]
+
+    if approved_raw is True and blocking:
+        return VerifierVerdict(
+            approved=False,
+            summary="Contradictory tiered verifier schema: approved=true with non-empty blocking_findings.",
+            checks_run=checks_run,
+            findings=blocking,
+            gate_mode=GateMode.SEVERITY_TIERED,
+            blocking_findings=blocking,
+            advisory_findings=advisory,
+            raw_model_approved=approved_raw,
+            protocol_error="Contradictory tiered verdict: approved=true with non-empty blocking_findings.",
+            invocation=invocation,
+        )
+
+    effective_approved = len(blocking) == 0
+    combined_findings = [*blocking, *(f"[advisory] {item}" for item in advisory)]
+    return VerifierVerdict(
+        approved=effective_approved,
+        summary=(summary_raw or "").strip() or "No verifier summary provided.",
+        checks_run=checks_run,
+        findings=combined_findings,
+        gate_mode=GateMode.SEVERITY_TIERED,
+        blocking_findings=blocking,
+        advisory_findings=advisory,
+        raw_model_approved=approved_raw,
         invocation=invocation,
     )
 
@@ -607,6 +787,7 @@ def _run_best_of_2_trial(
     max_trial_tokens: int | None,
     verifier_guidance: str | None,
     docker_grader_image: str | None = None,
+    grader_suite: str = "v1",
 ) -> TrialRecord:
     """Execute two independent implementations from scratch and select the winner."""
     started = time.perf_counter()
@@ -650,7 +831,9 @@ def _run_best_of_2_trial(
             contract_caught_issue = True
         shadow_a: bool | None = None
         if shadow_grade_attempts and clean_a and contract_a is not None and contract_a.passed:
-            g_a = grade_workspace(task, ws_a, docker_grader_image=docker_grader_image)
+            g_a = grade_workspace(
+                task, ws_a, docker_grader_image=docker_grader_image, grader_suite=grader_suite
+            )
             shadow_a = False if task.expect_blocked else g_a.passed
 
         trace_a = AttemptTrace(
@@ -701,7 +884,9 @@ def _run_best_of_2_trial(
                 contract_caught_issue = True
             shadow_b: bool | None = None
             if shadow_grade_attempts and clean_b and contract_b is not None and contract_b.passed:
-                g_b = grade_workspace(task, ws_b, docker_grader_image=docker_grader_image)
+                g_b = grade_workspace(
+                    task, ws_b, docker_grader_image=docker_grader_image, grader_suite=grader_suite
+                )
                 shadow_b = False if task.expect_blocked else g_b.passed
 
             trace_b = AttemptTrace(
@@ -851,7 +1036,9 @@ def _run_best_of_2_trial(
 
         # Order attempts so the chosen candidate is `attempts[-1]` for uniform classification.
         attempts = [other_trace, chosen_trace] if other_trace is not None else [chosen_trace]
-        grade = grade_workspace(task, chosen_ws, docker_grader_image=docker_grader_image)
+        grade = grade_workspace(
+            task, chosen_ws, docker_grader_image=docker_grader_image, grader_suite=grader_suite
+        )
         final_diff = chosen_ws.diff_text()
         final_changed_files = chosen_ws.changed_files()
         final_fp = chosen_ws.file_fingerprint()
@@ -912,6 +1099,7 @@ def _run_best_of_2_trial(
         selected_candidate=selected_candidate,
         token_budget_limit=max_trial_tokens,
         budget_exceeded=budget_exceeded,
+        grader_suite=grader_suite,
     )
 
 
@@ -930,6 +1118,7 @@ def run_trial(
     max_trial_tokens: int | None = None,
     verifier_guidance: str | None = None,
     docker_grader_image: str | None = None,
+    grader_suite: str = "v1",
 ) -> TrialRecord:
     """Execute one isolated trial of `task` under the requested orchestration strategy."""
     effective_run_id = run_id or uuid.uuid4().hex[:10]
@@ -948,6 +1137,7 @@ def run_trial(
             max_trial_tokens=max_trial_tokens,
             verifier_guidance=verifier_guidance,
             docker_grader_image=docker_grader_image,
+            grader_suite=grader_suite,
         )
 
     max_attempts = 1 if mode == RunMode.BASELINE else max(1, 1 + max_retries)
@@ -1065,14 +1255,19 @@ def run_trial(
             shadow_passed: bool | None = None
             if shadow_grade_attempts:
                 shadow_grade = grade_workspace(
-                    task, workspace, docker_grader_image=docker_grader_image
+                    task,
+                    workspace,
+                    docker_grader_image=docker_grader_image,
+                    grader_suite=grader_suite,
                 )
                 # Implementer already claimed_done=True to reach here, so abstention failed.
                 shadow_passed = False if task.expect_blocked else shadow_grade.passed
 
-            # Read-only review step (self_review sees own narrative; verified runs fresh-context)
+            # Read-only review step (self_review sees own narrative; verified runs fresh-context;
+            # verified_tiered separates blocking vs. advisory findings)
             pre_verifier_fp = workspace.fingerprint()
             pre_verifier_snap = workspace.snapshot()
+            is_tiered = mode == RunMode.VERIFIED_TIERED
             if mode == RunMode.SELF_REVIEW:
                 ver_prompt = build_self_review_prompt(
                     task,
@@ -1083,6 +1278,17 @@ def run_trial(
                     custom_guidance=verifier_guidance,
                 )
                 ver_model_for_call = model
+                ver_schema = VERIFIER_JSON_SCHEMA
+            elif is_tiered:
+                ver_prompt = build_tiered_verifier_prompt(
+                    task,
+                    diff_text=current_diff,
+                    changed_files=contract_res.changed_files,
+                    contract=contract_res,
+                    custom_guidance=verifier_guidance,
+                )
+                ver_model_for_call = verifier_model or model
+                ver_schema = TIERED_VERIFIER_JSON_SCHEMA
             else:
                 ver_prompt = build_verifier_prompt(
                     task,
@@ -1092,6 +1298,7 @@ def run_trial(
                     custom_guidance=verifier_guidance,
                 )
                 ver_model_for_call = verifier_model or model
+                ver_schema = VERIFIER_JSON_SCHEMA
 
             ver_inv = active_verifier.run(
                 AgentRequest(
@@ -1102,11 +1309,15 @@ def run_trial(
                     timeout_seconds=min(task.timeout_seconds, 180),
                     attempt=attempt_num,
                     model=ver_model_for_call,
-                    json_schema=VERIFIER_JSON_SCHEMA,
+                    json_schema=ver_schema,
                 )
             )
             total_usage = total_usage + ver_inv.usage
-            verdict = parse_verifier_verdict(ver_inv)
+            verdict = (
+                parse_tiered_verifier_verdict(ver_inv)
+                if is_tiered
+                else parse_verifier_verdict(ver_inv)
+            )
 
             if workspace.fingerprint() != pre_verifier_fp:
                 # Roll back any unintended verifier writes and classify as a verifier infra error
@@ -1167,13 +1378,22 @@ def run_trial(
                 # to the implementer as fake repair feedback.
                 break
 
-            prior_feedback = verdict.findings or [verdict.summary]
+            prior_feedback = (
+                (verdict.blocking_findings or [verdict.summary])
+                if is_tiered
+                else (verdict.findings or [verdict.summary])
+            )
             if max_trial_tokens is not None and total_usage.total_tokens >= max_trial_tokens:
                 budget_exceeded = True
                 break
 
         # Final out-of-workspace hidden grading
-        grade = grade_workspace(task, workspace, docker_grader_image=docker_grader_image)
+        grade = grade_workspace(
+            task,
+            workspace,
+            docker_grader_image=docker_grader_image,
+            grader_suite=grader_suite,
+        )
         final_diff = workspace.diff_text()
         final_changed_files = workspace.changed_files()
         final_fp = workspace.file_fingerprint()
@@ -1236,11 +1456,13 @@ def run_trial(
         mode=mode,
         adapter=adapter.name,
         verifier_adapter=active_verifier.name
-        if mode in {RunMode.VERIFIED, RunMode.BEST_OF_2}
+        if mode in {RunMode.VERIFIED, RunMode.VERIFIED_TIERED, RunMode.BEST_OF_2}
         else None,
         model=model or (last_attempt.implementer.model if last_attempt else None),
         verifier_model=(
-            (verifier_model or model) if mode in {RunMode.VERIFIED, RunMode.BEST_OF_2} else None
+            (verifier_model or model)
+            if mode in {RunMode.VERIFIED, RunMode.VERIFIED_TIERED, RunMode.BEST_OF_2}
+            else None
         ),
         trial_index=trial_index,
         attempts=attempts,
@@ -1260,4 +1482,5 @@ def run_trial(
         final_fingerprint=final_fp,
         token_budget_limit=max_trial_tokens,
         budget_exceeded=budget_exceeded,
+        grader_suite=grader_suite,
     )

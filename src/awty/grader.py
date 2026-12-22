@@ -207,6 +207,7 @@ def grade_workspace(
     workspace: IsolatedWorkspace,
     *,
     docker_grader_image: str | None = None,
+    grader_suite: str = "v1",
 ) -> GradeResult:
     """Copy the candidate workspace and inject hidden grader files into a separate temp dir.
 
@@ -263,7 +264,7 @@ def grade_workspace(
                 visible_passed = False
 
         hidden_dest = staged_repo / "__awty_hidden__"
-        shutil.copytree(task.hidden_grader_dir, hidden_dest)
+        shutil.copytree(task.hidden_grader_dir_for_suite(grader_suite), hidden_dest)
 
         nonce = uuid.uuid4().hex[:12]
         container_repo_path = "/grade" if docker_grader_image else None

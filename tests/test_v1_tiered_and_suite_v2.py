@@ -221,3 +221,62 @@ def test_clustered_bootstrap_ci_and_per_task_matrix() -> None:
     assert "Clustered 95% CI" in md
     assert "## Per-Task Outcomes Matrix" in md
     assert "`verified_tiered`" in md
+
+
+def test_v101_version_adapter_safety_suite_grouping_and_repair_denominator(tmp_path: Path) -> None:
+    import awty
+    from awty.adapters.claude_code import ClaudeCodeAdapter
+    from awty.adapters.codex_cli import CodexCliAdapter
+
+    assert awty.__version__ != "0.1.0"
+
+    # Safe-by-default CLI sandboxing: no bypass flags unless explicitly opted in.
+    codex_safe = CodexCliAdapter()
+    impl_req = AgentRequest(
+        task_id="01_idempotent_event_replay",
+        role=AgentRole.IMPLEMENTER,
+        prompt="fix",
+        workspace_dir=tmp_path,
+    )
+    ver_req = AgentRequest(
+        task_id="01_idempotent_event_replay",
+        role=AgentRole.VERIFIER,
+        prompt="verify",
+        workspace_dir=tmp_path,
+    )
+    impl_cmd = codex_safe.build_command(impl_req)
+    ver_cmd = codex_safe.build_command(ver_req)
+    assert "--dangerously-bypass-approvals-and-sandbox" not in impl_cmd
+    assert "--dangerously-bypass-approvals-and-sandbox" not in ver_cmd
+    assert "-s" in impl_cmd and "workspace-write" in impl_cmd
+    assert "-s" in ver_cmd and "read-only" in ver_cmd
+
+    codex_unsafe = CodexCliAdapter(unsafe_bypass_sandbox=True)
+    assert "--dangerously-bypass-approvals-and-sandbox" in codex_unsafe.build_command(impl_req)
+
+    claude_safe = ClaudeCodeAdapter()
+    assert "acceptEdits" in claude_safe.build_command(impl_req)
+    assert "plan" in claude_safe.build_command(ver_req)
+    assert "bypassPermissions" not in claude_safe.build_command(impl_req)
+    claude_unsafe = ClaudeCodeAdapter(unsafe_bypass_sandbox=True)
+    assert "bypassPermissions" in claude_unsafe.build_command(impl_req)
+
+    # Mixed grader suites (v1 vs v2) must NEVER silently merge into a single ModeMetrics slice.
+    t1 = load_task(TASKS_ROOT / "01_idempotent_event_replay")
+    adapter = MockAgentAdapter()
+    tr_v1 = run_trial(t1, adapter=adapter, mode=RunMode.BASELINE, grader_suite="v1")
+    tr_v2 = run_trial(t1, adapter=adapter, mode=RunMode.BASELINE, grader_suite="v2")
+    mixed = summarize_trials([tr_v1, tr_v2])
+    assert len(mixed) == 2
+    assert {s.grader_suite for s in mixed} == {"v1", "v2"}
+    md_mixed = render_markdown_report([tr_v1, tr_v2])
+    assert "| Suite |" in md_mixed
+
+    # Repair-rate denominator must equal Attempt-1 eligible caught failures (not sum of all catches).
+    t_ver = run_trial(t1, adapter=adapter, mode=RunMode.VERIFIED, max_retries=1)
+    ver_sum = summarize_trials([t_ver])[0]
+    assert ver_sum.repair_eligible_trials == 1
+    assert ver_sum.repaired_after_catch == 1
+    assert ver_sum.repair_rate == 1.0
+    assert "100.0% (1/1)" in render_markdown_report([t_ver])
+

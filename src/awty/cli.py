@@ -22,6 +22,7 @@ from awty.adjudication import (
     load_adjudications_jsonl,
     render_adjudication_queue_markdown,
 )
+from awty.grader import grade_workspace
 from awty.harness import run_trial
 from awty.metrics import summarize_trials
 from awty.models import (
@@ -50,6 +51,7 @@ from awty.report import (
     write_traces_jsonl,
 )
 from awty.tasks import discover_tasks
+from awty.workspace import create_isolated_workspace
 
 app = typer.Typer(
     name="awty",
@@ -66,7 +68,13 @@ console = Console()
 
 
 def _default_tasks_dir() -> Path:
-    return Path.cwd() / "tasks"
+    cwd_tasks = Path.cwd() / "tasks"
+    if cwd_tasks.is_dir():
+        return cwd_tasks
+    bundled = Path(__file__).resolve().parent / "_bundled_tasks"
+    if bundled.is_dir():
+        return bundled
+    return cwd_tasks
 
 
 @app.command("list")
@@ -111,7 +119,7 @@ def run_benchmark(
         bool,
         typer.Option(
             "--all-strategies",
-            help="Run all 5 equal-budget strategies (baseline, contracts, self_review, verified, best_of_2).",
+            help="Run all 6 strategies (baseline, contracts, self_review, verified, verified_tiered, best_of_2).",
         ),
     ] = False,
     task: Annotated[
@@ -150,6 +158,13 @@ def run_benchmark(
             help="Use ephemeral CODEX_HOME with auth.json only to avoid personal skill contamination.",
         ),
     ] = True,
+    unsafe_bypass_sandbox: Annotated[
+        bool,
+        typer.Option(
+            "--unsafe-bypass-sandbox",
+            help="Explicit opt-in: bypass CLI sandbox/permission guards (needed on hosts where temp-dir sandboxes block execution).",
+        ),
+    ] = False,
     docker_grader_image: Annotated[
         str | None,
         typer.Option(
@@ -180,6 +195,7 @@ def run_benchmark(
             RunMode.CONTRACTS,
             RunMode.SELF_REVIEW,
             RunMode.VERIFIED,
+            RunMode.VERIFIED_TIERED,
             RunMode.BEST_OF_2,
         ]
     else:
@@ -190,6 +206,7 @@ def run_benchmark(
         model=model,
         max_budget_usd=max_budget_usd,
         isolate_codex_home=isolate_codex_home,
+        unsafe_bypass_sandbox=unsafe_bypass_sandbox,
     )
     ver_adapter = (
         create_adapter(
@@ -197,6 +214,7 @@ def run_benchmark(
             model=verifier_model or model,
             max_budget_usd=max_budget_usd,
             isolate_codex_home=isolate_codex_home,
+            unsafe_bypass_sandbox=unsafe_bypass_sandbox,
         )
         if verifier_adapter
         else impl_adapter
@@ -558,6 +576,13 @@ def replay_verify(
         bool,
         typer.Option("--isolate-codex-home/--no-isolate-codex-home"),
     ] = True,
+    unsafe_bypass_sandbox: Annotated[
+        bool,
+        typer.Option(
+            "--unsafe-bypass-sandbox",
+            help="Explicit opt-in: bypass CLI sandbox/permission guards for verifier execution.",
+        ),
+    ] = False,
     docker_grader_image: Annotated[
         str | None,
         typer.Option(
@@ -617,6 +642,7 @@ def replay_verify(
         verifier_adapter,
         model=verifier_model,
         isolate_codex_home=isolate_codex_home,
+        unsafe_bypass_sandbox=unsafe_bypass_sandbox,
     )
 
     allowed_modes = set(mode_filter) if mode_filter else None
@@ -701,6 +727,105 @@ def replay_verify(
     console.print(f"Replayed [bold]{len(records)}[/] frozen patches -> [bold]{md_path}[/]")
 
 
+@app.command("verify-traces")
+def verify_traces(
+    traces: Annotated[
+        Path, typer.Argument(help="Path to traces.jsonl to verify offline against SHA-256 fingerprints.")
+    ],
+    grader_suite: Annotated[
+        str,
+        typer.Option("--grader-suite", help="Hidden grader suite to re-grade against: v1 or v2."),
+    ] = "v1",
+    attempt: Annotated[
+        str,
+        typer.Option("--attempt", help="Candidate attempt to reconstruct: first or final."),
+    ] = "final",
+    docker_grader_image: Annotated[
+        str | None,
+        typer.Option("--docker-grader-image", help="Optional Docker sandbox image for re-grading."),
+    ] = None,
+    tasks_dir: Annotated[
+        Path | None, typer.Option("--tasks-dir", help="Path to tasks directory.")
+    ] = None,
+) -> None:
+    """Offline integrity check: reconstruct every patch, verify SHA-256 hashes, and re-grade."""
+    root = tasks_dir or _default_tasks_dir()
+    tasks_by_id = {spec.id: spec for spec in discover_tasks(root)}
+    records = load_traces_jsonl(traces)
+
+    checked = 0
+    fp_ok = 0
+    fp_missing = 0
+    fp_mismatches = 0
+    grade_passed = 0
+    grade_disagreements = 0
+
+    for idx, trial in enumerate(records):
+        spec = tasks_by_id.get(trial.task_id)
+        if spec is None:
+            console.print(f"[red]Missing task definition for[/] {trial.task_id}")
+            fp_mismatches += 1
+            continue
+        candidate = extract_frozen_candidate(trial, attempt_selector=attempt)
+        checked += 1
+        with create_isolated_workspace(spec.workspace_template_dir) as ws:
+            if (
+                candidate.template_fingerprint is not None
+                and ws.file_fingerprint() != candidate.template_fingerprint
+            ):
+                console.print(
+                    f"[red]TEMPLATE MISMATCH[/] row={idx} task={trial.task_id} run={trial.run_id}"
+                )
+                fp_mismatches += 1
+                continue
+            if candidate.tracked_patch_b64 is not None:
+                ws.apply_lossless_patch(candidate.tracked_patch_b64, candidate.untracked_files_b64)
+            elif candidate.attempt_diff.strip():
+                ws.apply_saved_diff(candidate.attempt_diff)
+
+            if candidate.candidate_fingerprint is None:
+                fp_missing += 1
+            elif ws.file_fingerprint() == candidate.candidate_fingerprint:
+                fp_ok += 1
+            else:
+                console.print(
+                    f"[red]CANDIDATE SHA-256 MISMATCH[/] row={idx} task={trial.task_id} run={trial.run_id}"
+                )
+                fp_mismatches += 1
+                continue
+
+            grade = grade_workspace(
+                spec,
+                ws,
+                docker_grader_image=docker_grader_image,
+                grader_suite=grader_suite,
+            )
+            if grade.passed:
+                grade_passed += 1
+            if grader_suite == trial.grader_suite and attempt == "final":
+                recorded = (
+                    trial.candidate_passed
+                    if trial.candidate_passed is not None
+                    else trial.grade.passed
+                )
+                if not trial.expect_blocked and grade.passed != recorded:
+                    grade_disagreements += 1
+
+    table = Table(title=f"Offline Trace Verification ({traces.name}, suite={grader_suite}, attempt={attempt})")
+    table.add_column("Metric")
+    table.add_column("Count", justify="right")
+    table.add_row("Trials checked", str(checked))
+    table.add_row("SHA-256 verified", str(fp_ok))
+    table.add_row("Missing fingerprint", str(fp_missing))
+    table.add_row("SHA-256 / template mismatches", str(fp_mismatches))
+    table.add_row(f"Hidden grader passed ({grader_suite})", f"{grade_passed}/{checked}")
+    if attempt == "final":
+        table.add_row("Same-suite grade disagreements", str(grade_disagreements))
+    console.print(table)
+    if fp_mismatches > 0:
+        raise typer.Exit(code=1)
+
+
 @app.command("demo")
 def run_demo(
     tasks_dir: Annotated[
@@ -710,7 +835,7 @@ def run_demo(
         bool,
         typer.Option(
             "--all-strategies",
-            help="Run all 5 orchestration strategies (baseline, contracts, self_review, verified, best_of_2).",
+            help="Run all 6 orchestration strategies (baseline, contracts, self_review, verified, verified_tiered, best_of_2).",
         ),
     ] = False,
     output_dir: Annotated[Path, typer.Option("--output-dir", "-o")] = Path("runs/demo"),

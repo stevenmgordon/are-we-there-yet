@@ -145,12 +145,15 @@ def render_markdown_report(
     if chart_filename:
         lines.extend([f"![are-we-there-yet (awty) Benchmark Chart]({chart_filename})", ""])
 
+    multi_suite = len({s.grader_suite for s in summaries}) > 1
+    suite_hdr = " Suite |" if multi_suite else ""
+    suite_sep = "---|" if multi_suite else ""
     lines.extend(
         [
             "## Mode Comparison (Automated / Raw)",
             "",
-            "| Adapter | Mode | Trials | Certified Success | 95% CI (Wilson) | Clustered 95% CI | Candidate Pass | Pass^k | False Cert | Unnec. Rej | Safe Rej | Verifier Precision | Verifier Recall | False Rejections | Repair Rate | Median Latency | Mean Tokens | Cert / 100k Tok | Cost / Certified |",
-            "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            f"| Adapter | Mode |{suite_hdr} Trials | Certified Success | 95% CI (Wilson) | Clustered 95% CI | Candidate Pass | Pass^k | False Cert | Unnec. Rej | Safe Rej | Verifier Precision | Verifier Recall | False Rejections | Repair Rate | Median Latency | Mean Tokens | Cert / 100k Tok | Cost / Certified |",
+            f"|---|---|{suite_sep}---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
     )
 
@@ -183,7 +186,7 @@ def render_markdown_report(
             else "n/a"
         )
         repair_str = (
-            f"{s.repair_rate * 100:.1f}% ({s.repaired_after_catch}/{s.verifier_catches + s.contract_catches})"
+            f"{s.repair_rate * 100:.1f}% ({s.repaired_after_catch}/{s.repair_eligible_trials})"
             if s.repair_rate is not None
             else "n/a"
         )
@@ -194,8 +197,9 @@ def render_markdown_report(
             model=s.model,
             verifier_model=s.verifier_model,
         )
+        suite_cell = f" `{s.grader_suite}` |" if multi_suite else ""
         lines.append(
-            f"| `{adapter_label}` | `{s.mode.value}` | {s.trials} | "
+            f"| `{adapter_label}` | `{s.mode.value}` |{suite_cell} {s.trials} | "
             f"{s.certified_pass_rate * 100:.1f}% ({s.certified_passed}/{s.trials}) | "
             f"{ci_str} | "
             f"{cluster_ci_str} | "
@@ -216,7 +220,8 @@ def render_markdown_report(
         adj_trials, impact = apply_adjudications_to_trials(trials, adjudications)
         adj_summaries = summarize_trials(adj_trials, target_k=target_k)
         raw_by_slice = {
-            (s.adapter, s.model, s.verifier_adapter, s.verifier_model, s.mode): s for s in summaries
+            (s.adapter, s.model, s.verifier_adapter, s.verifier_model, s.mode, s.grader_suite): s
+            for s in summaries
         }
         lines.extend(
             [
@@ -239,7 +244,7 @@ def render_markdown_report(
         )
         for s in adj_summaries:
             raw = raw_by_slice.get(
-                (s.adapter, s.model, s.verifier_adapter, s.verifier_model, s.mode)
+                (s.adapter, s.model, s.verifier_adapter, s.verifier_model, s.mode, s.grader_suite)
             )
             if raw is None:
                 continue
@@ -275,7 +280,8 @@ def render_markdown_report(
     # Per-Task Outcomes Matrix (shows task-level clustering directly).
     task_ids = sorted({t.task_id for t in trials})
     slice_keys = [
-        (s.adapter, s.model, s.verifier_adapter, s.verifier_model, s.mode) for s in summaries
+        (s.adapter, s.model, s.verifier_adapter, s.verifier_model, s.mode, s.grader_suite)
+        for s in summaries
     ]
     if len(task_ids) >= 2 and slice_keys:
         col_labels = [
@@ -285,6 +291,7 @@ def render_markdown_report(
                 if sk[4].value in {"verified", "verified_tiered", "best_of_2"} and sk[3]
                 else ""
             )
+            + (f" [{sk[5]}]" if multi_suite else "")
             for sk in slice_keys
         ]
         lines.extend(
@@ -306,6 +313,7 @@ def render_markdown_report(
                     and t.adapter == sk[0]
                     and t.model == sk[1]
                     and t.mode == sk[4]
+                    and t.grader_suite == sk[5]
                     and (
                         (t.verifier_adapter or t.adapter) == sk[2]
                         and (t.verifier_model or t.model) == sk[3]

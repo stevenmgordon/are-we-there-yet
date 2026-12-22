@@ -98,11 +98,13 @@ class ClaudeCodeAdapter:
         model: str | None = None,
         max_budget_usd: float | None = None,
         safe_mode: bool = True,
+        unsafe_bypass_sandbox: bool = False,
     ) -> None:
         self.executable = executable or shutil.which("claude") or "claude"
         self.default_model = model
         self.max_budget_usd = max_budget_usd
         self.safe_mode = safe_mode
+        self.unsafe_bypass_sandbox = unsafe_bypass_sandbox
 
     def build_command(self, request: AgentRequest) -> list[str]:
         cmd = [
@@ -126,8 +128,10 @@ class ClaudeCodeAdapter:
 
         if request.role in {AgentRole.VERIFIER, AgentRole.SELECTOR}:
             cmd.extend(["--permission-mode", "plan"])
-        else:
+        elif self.unsafe_bypass_sandbox:
             cmd.extend(["--permission-mode", "bypassPermissions"])
+        else:
+            cmd.extend(["--permission-mode", "acceptEdits"])
 
         if request.json_schema is not None:
             cmd.extend(["--json-schema", json.dumps(request.json_schema)])

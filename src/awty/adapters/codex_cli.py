@@ -98,14 +98,19 @@ class CodexCliAdapter:
         *,
         executable: str | None = None,
         model: str | None = None,
-        bypass_sandbox_for_implementer: bool = True,
+        unsafe_bypass_sandbox: bool = False,
+        bypass_sandbox_for_implementer: bool | None = None,
         isolate_codex_home: bool = True,
     ) -> None:
         self.executable = (
             executable or shutil.which("codex.cmd") or shutil.which("codex") or "codex"
         )
         self.default_model = model
-        self.bypass_sandbox_for_implementer = bypass_sandbox_for_implementer
+        self.unsafe_bypass_sandbox = (
+            bypass_sandbox_for_implementer
+            if bypass_sandbox_for_implementer is not None
+            else unsafe_bypass_sandbox
+        )
         self.isolate_codex_home = isolate_codex_home
 
     def _prepare_isolated_codex_home(self) -> Path | None:
@@ -147,10 +152,11 @@ class CodexCliAdapter:
             "-C",
             str(request.workspace_dir),
         ]
-        if self.bypass_sandbox_for_implementer:
-            # are-we-there-yet isolates every trial in a disposable temp workspace and enforces
-            # read-only verifier behavior via SHA-256 workspace fingerprinting. Windows
-            # Codex sandboxes block non-interactive shell execution in temp directories.
+        if self.unsafe_bypass_sandbox:
+            # Explicit opt-in only (--unsafe-bypass-sandbox): bypasses Codex CLI sandboxing
+            # for environments where OS temp-dir sandboxes block non-interactive execution.
+            # Workspace SHA-256 fingerprinting still detects and rolls back in-workspace writes,
+            # but does not provide host-level read-only confinement.
             cmd.append("--dangerously-bypass-approvals-and-sandbox")
         elif request.role in {AgentRole.VERIFIER, AgentRole.SELECTOR}:
             cmd.extend(["-s", "read-only", "-c", 'approval_policy="never"'])

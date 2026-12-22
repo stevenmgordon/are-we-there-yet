@@ -75,6 +75,31 @@ def _clustered_bootstrap_ci(
     return (low, high)
 
 
+def _attempt1_failed_and_caught(trial: TrialRecord) -> bool:
+    """Return True iff Attempt 1 actually failed and was caught by contract or verifier.
+
+    Using Attempt-1-only eligibility ensures a single trial is never double-counted in
+    the repair denominator and that a passing Attempt 1 regressing after a false
+    rejection cannot inflate repair eligibility.
+    """
+    if not trial.attempts:
+        return False
+    first = trial.attempts[0]
+    if first.contract is not None and not first.contract.passed:
+        return True
+    if first.shadow_grade_passed is False:
+        if first.verifier_calibration == VerifierCalibrationClass.TRUE_CATCH:
+            return True
+        if (
+            first.verifier is not None
+            and not first.verifier.approved
+            and not first.verifier.protocol_error
+            and not first.verifier.verifier_mutated_workspace
+        ):
+            return True
+    return first.shadow_grade_passed is None and trial.verifier_caught_issue
+
+
 def summarize_trials(
     trials: list[TrialRecord],
     *,
@@ -94,21 +119,30 @@ def summarize_trials(
     has at least `k >= 2` trials (`min_k`), eliminating partial-run selection bias. When `target_k`
     is explicitly specified (`>= 2`), coverage (`covered / total_tasks`) is reported alongside it.
     """
-    grouped: dict[tuple[str, str | None, str | None, str | None, RunMode], list[TrialRecord]] = (
-        defaultdict(list)
-    )
+    grouped: dict[
+        tuple[str, str | None, str | None, str | None, RunMode, str], list[TrialRecord]
+    ] = defaultdict(list)
     for trial in trials:
         ver_name: str | None = None
         ver_model: str | None = None
         if trial.mode in {RunMode.VERIFIED, RunMode.VERIFIED_TIERED, RunMode.BEST_OF_2}:
             ver_name = trial.verifier_adapter or trial.adapter
             ver_model = trial.verifier_model or trial.model
-        grouped[(trial.adapter, trial.model, ver_name, ver_model, trial.mode)].append(trial)
+        grouped[
+            (trial.adapter, trial.model, ver_name, ver_model, trial.mode, trial.grader_suite)
+        ].append(trial)
 
     summaries: list[ModeMetrics] = []
-    for (adapter, model, verifier_adapter, verifier_model, mode), group in sorted(
+    for (adapter, model, verifier_adapter, verifier_model, mode, grader_suite), group in sorted(
         grouped.items(),
-        key=lambda kv: (kv[0][0], kv[0][1] or "", kv[0][2] or "", kv[0][3] or "", kv[0][4].value),
+        key=lambda kv: (
+            kv[0][5],
+            kv[0][0],
+            kv[0][1] or "",
+            kv[0][2] or "",
+            kv[0][3] or "",
+            kv[0][4].value,
+        ),
     ):
         n = len(group)
         candidate_passed = sum(
@@ -211,9 +245,11 @@ def summarize_trials(
         )
 
         # Repair denominator: trials where Attempt 1 actually failed and was caught
-        # (not defined for strategies without a repair loop like baseline or best_of_2).
-        caught_real_failures = sum(
-            1 for t in group if t.verifier_caught_issue or t.contract_caught_issue
+        # (never double-counting multi-attempt catches and never counting Attempt-1 passes
+        # that regressed after a false rejection; undefined for baseline / best_of_2).
+        repair_eligible = sum(1 for t in group if _attempt1_failed_and_caught(t))
+        repaired_eligible = sum(
+            1 for t in group if t.repaired_after_verifier and _attempt1_failed_and_caught(t)
         )
         has_repair_loop = mode in {
             RunMode.CONTRACTS,
@@ -222,8 +258,8 @@ def summarize_trials(
             RunMode.VERIFIED_TIERED,
         }
         repair_rate = (
-            round(repaired / caught_real_failures, 4)
-            if has_repair_loop and caught_real_failures > 0
+            round(repaired_eligible / repair_eligible, 4)
+            if has_repair_loop and repair_eligible > 0
             else None
         )
 
@@ -258,6 +294,7 @@ def summarize_trials(
                 model=model,
                 verifier_model=verifier_model,
                 mode=mode,
+                grader_suite=grader_suite,
                 trials=n,
                 passed=certified_passed,
                 pass_rate=certified_rate,
@@ -292,7 +329,8 @@ def summarize_trials(
                 false_rejections=fp,
                 false_misses=fn,
                 regressed_after_false_rejection=regressed_fp,
-                repaired_after_catch=repaired,
+                repaired_after_catch=repaired_eligible if has_repair_loop else repaired,
+                repair_eligible_trials=repair_eligible if has_repair_loop else 0,
                 repair_rate=repair_rate,
                 median_duration_seconds=_percentile(durations, 0.50),
                 p95_duration_seconds=_percentile(durations, 0.95),

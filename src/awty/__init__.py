@@ -1,4 +1,10 @@
 """are-we-there-yet: Eval & verification harness for coding agents."""
 
+from importlib.metadata import PackageNotFoundError, version
+
 __all__ = ["__version__"]
-__version__ = "0.1.0"
+
+try:
+    __version__ = version("are-we-there-yet")
+except PackageNotFoundError:
+    __version__ = "1.0.1"

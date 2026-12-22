@@ -317,6 +317,7 @@ class ModeMetrics(BaseModel):
     model: str | None = None
     verifier_model: str | None = None
     mode: RunMode
+    grader_suite: str = "v1"
     trials: int
     passed: int
     pass_rate: float
@@ -352,6 +353,7 @@ class ModeMetrics(BaseModel):
     false_misses: int = 0
     regressed_after_false_rejection: int = 0
     repaired_after_catch: int
+    repair_eligible_trials: int = 0
     repair_rate: float | None = None
     median_duration_seconds: float
     p95_duration_seconds: float

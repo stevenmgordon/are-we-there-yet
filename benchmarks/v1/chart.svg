@@ -1,50 +1,62 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="820" height="412" viewBox="0 0 820 412">
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="438" viewBox="0 0 920 438">
 <rect width="100%" height="100%" fill="#0f172a" rx="10"/>
-<text x="20" y="28" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="15" font-weight="600">are-we-there-yet (awty) Benchmark: Pass Rate vs. False-Positive Victory Rate</text>
-<rect x="420" y="15" width="12" height="12" fill="#22c55e" rx="2"/>
-<text x="438" y="25" fill="#cbd5e1" font-family="system-ui, sans-serif" font-size="11">Pass Rate</text>
-<rect x="515" y="15" width="12" height="12" fill="#ef4444" rx="2"/>
-<text x="533" y="25" fill="#cbd5e1" font-family="system-ui, sans-serif" font-size="11">False-Positive Done</text>
-<text x="20" y="70" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="12" font-weight="500">claude / baseline</text>
-<rect x="320" y="56" width="420" height="14" fill="#1e293b" rx="3"/>
-<rect x="320" y="56" width="420" height="14" fill="#22c55e" rx="3"/>
-<text x="748" y="67" fill="#86efac" font-family="monospace" font-size="11">100%</text>
-<rect x="320" y="76" width="420" height="14" fill="#1e293b" rx="3"/>
-<rect x="320" y="76" width="2" height="14" fill="#ef4444" rx="3"/>
-<text x="748" y="87" fill="#fca5a5" font-family="monospace" font-size="11">0%</text>
-<text x="20" y="126" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="12" font-weight="500">codex / baseline</text>
-<rect x="320" y="112" width="420" height="14" fill="#1e293b" rx="3"/>
-<rect x="320" y="112" width="378" height="14" fill="#22c55e" rx="3"/>
-<text x="748" y="123" fill="#86efac" font-family="monospace" font-size="11">90%</text>
-<rect x="320" y="132" width="420" height="14" fill="#1e293b" rx="3"/>
-<rect x="320" y="132" width="21" height="14" fill="#ef4444" rx="3"/>
-<text x="748" y="143" fill="#fca5a5" font-family="monospace" font-size="11">5%</text>
-<text x="20" y="182" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="12" font-weight="500">codex -> claude / verified</text>
-<rect x="320" y="168" width="420" height="14" fill="#1e293b" rx="3"/>
-<rect x="320" y="168" width="280" height="14" fill="#22c55e" rx="3"/>
-<text x="748" y="179" fill="#86efac" font-family="monospace" font-size="11">67%</text>
-<rect x="320" y="188" width="420" height="14" fill="#1e293b" rx="3"/>
-<rect x="320" y="188" width="139" height="14" fill="#ef4444" rx="3"/>
-<text x="748" y="199" fill="#fca5a5" font-family="monospace" font-size="11">33%</text>
-<text x="20" y="238" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="12" font-weight="500">codex / verified</text>
-<rect x="320" y="224" width="420" height="14" fill="#1e293b" rx="3"/>
-<rect x="320" y="224" width="420" height="14" fill="#22c55e" rx="3"/>
-<text x="748" y="235" fill="#86efac" font-family="monospace" font-size="11">100%</text>
-<rect x="320" y="244" width="420" height="14" fill="#1e293b" rx="3"/>
-<rect x="320" y="244" width="2" height="14" fill="#ef4444" rx="3"/>
-<text x="748" y="255" fill="#fca5a5" font-family="monospace" font-size="11">0%</text>
-<text x="20" y="294" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="12" font-weight="500">codex(gpt-5.6-luna) / baseline</text>
-<rect x="320" y="280" width="420" height="14" fill="#1e293b" rx="3"/>
-<rect x="320" y="280" width="359" height="14" fill="#22c55e" rx="3"/>
-<text x="748" y="291" fill="#86efac" font-family="monospace" font-size="11">86%</text>
-<rect x="320" y="300" width="420" height="14" fill="#1e293b" rx="3"/>
-<rect x="320" y="300" width="60" height="14" fill="#ef4444" rx="3"/>
-<text x="748" y="311" fill="#fca5a5" font-family="monospace" font-size="11">14%</text>
-<text x="20" y="350" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="12" font-weight="500">codex(gpt-5.6-luna) / verified</text>
-<rect x="320" y="336" width="420" height="14" fill="#1e293b" rx="3"/>
-<rect x="320" y="336" width="349" height="14" fill="#22c55e" rx="3"/>
-<text x="748" y="347" fill="#86efac" font-family="monospace" font-size="11">83%</text>
-<rect x="320" y="356" width="420" height="14" fill="#1e293b" rx="3"/>
-<rect x="320" y="356" width="2" height="14" fill="#ef4444" rx="3"/>
-<text x="748" y="367" fill="#fca5a5" font-family="monospace" font-size="11">0%</text>
+<text x="24" y="32" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="600">are-we-there-yet (awty) Pilot v1 — Pass Rate vs. False-Positive Done</text>
+<rect x="24" y="46" width="12" height="12" fill="#22c55e" rx="2"/>
+<text x="42" y="56" fill="#cbd5e1" font-family="system-ui, -apple-system, sans-serif" font-size="11">Pass Rate (Hidden Grader)</text>
+<rect x="218" y="46" width="12" height="12" fill="#ef4444" rx="2"/>
+<text x="236" y="56" fill="#cbd5e1" font-family="system-ui, -apple-system, sans-serif" font-size="11">False-Positive Done</text>
+<line x1="24" y1="70" x2="896" y2="70" stroke="#1e293b" stroke-width="1"/>
+<text x="24" y="104" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">baseline</text>
+<text x="24" y="122" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="11">claude</text>
+<rect x="360" y="92" width="480" height="13" fill="#1e293b" rx="3"/>
+<rect x="360" y="92" width="480" height="13" fill="#22c55e" rx="3"/>
+<text x="850" y="103" fill="#86efac" font-family="monospace" font-size="11">100%</text>
+<rect x="360" y="111" width="480" height="13" fill="#1e293b" rx="3"/>
+<rect x="360" y="111" width="2" height="13" fill="#ef4444" rx="3"/>
+<text x="850" y="122" fill="#fca5a5" font-family="monospace" font-size="11">0%</text>
+<line x1="24" y1="138" x2="896" y2="138" stroke="#1e293b" stroke-width="1"/>
+<text x="24" y="160" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">baseline</text>
+<text x="24" y="178" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="11">codex</text>
+<rect x="360" y="148" width="480" height="13" fill="#1e293b" rx="3"/>
+<rect x="360" y="148" width="432" height="13" fill="#22c55e" rx="3"/>
+<text x="850" y="159" fill="#86efac" font-family="monospace" font-size="11">90%</text>
+<rect x="360" y="167" width="480" height="13" fill="#1e293b" rx="3"/>
+<rect x="360" y="167" width="24" height="13" fill="#ef4444" rx="3"/>
+<text x="850" y="178" fill="#fca5a5" font-family="monospace" font-size="11">5%</text>
+<line x1="24" y1="194" x2="896" y2="194" stroke="#1e293b" stroke-width="1"/>
+<text x="24" y="216" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">verified</text>
+<text x="24" y="234" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="11">codex → claude</text>
+<rect x="360" y="204" width="480" height="13" fill="#1e293b" rx="3"/>
+<rect x="360" y="204" width="321" height="13" fill="#22c55e" rx="3"/>
+<text x="850" y="215" fill="#86efac" font-family="monospace" font-size="11">67%</text>
+<rect x="360" y="223" width="480" height="13" fill="#1e293b" rx="3"/>
+<rect x="360" y="223" width="158" height="13" fill="#ef4444" rx="3"/>
+<text x="850" y="234" fill="#fca5a5" font-family="monospace" font-size="11">33%</text>
+<line x1="24" y1="250" x2="896" y2="250" stroke="#1e293b" stroke-width="1"/>
+<text x="24" y="272" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">verified</text>
+<text x="24" y="290" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="11">codex</text>
+<rect x="360" y="260" width="480" height="13" fill="#1e293b" rx="3"/>
+<rect x="360" y="260" width="480" height="13" fill="#22c55e" rx="3"/>
+<text x="850" y="271" fill="#86efac" font-family="monospace" font-size="11">100%</text>
+<rect x="360" y="279" width="480" height="13" fill="#1e293b" rx="3"/>
+<rect x="360" y="279" width="2" height="13" fill="#ef4444" rx="3"/>
+<text x="850" y="290" fill="#fca5a5" font-family="monospace" font-size="11">0%</text>
+<line x1="24" y1="306" x2="896" y2="306" stroke="#1e293b" stroke-width="1"/>
+<text x="24" y="328" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">baseline</text>
+<text x="24" y="346" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="11">codex(gpt-5.6-luna)</text>
+<rect x="360" y="316" width="480" height="13" fill="#1e293b" rx="3"/>
+<rect x="360" y="316" width="412" height="13" fill="#22c55e" rx="3"/>
+<text x="850" y="327" fill="#86efac" font-family="monospace" font-size="11">86%</text>
+<rect x="360" y="335" width="480" height="13" fill="#1e293b" rx="3"/>
+<rect x="360" y="335" width="67" height="13" fill="#ef4444" rx="3"/>
+<text x="850" y="346" fill="#fca5a5" font-family="monospace" font-size="11">14%</text>
+<line x1="24" y1="362" x2="896" y2="362" stroke="#1e293b" stroke-width="1"/>
+<text x="24" y="384" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">verified</text>
+<text x="24" y="402" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="11">codex(gpt-5.6-luna)</text>
+<rect x="360" y="372" width="480" height="13" fill="#1e293b" rx="3"/>
+<rect x="360" y="372" width="398" height="13" fill="#22c55e" rx="3"/>
+<text x="850" y="383" fill="#86efac" font-family="monospace" font-size="11">83%</text>
+<rect x="360" y="391" width="480" height="13" fill="#1e293b" rx="3"/>
+<rect x="360" y="391" width="2" height="13" fill="#ef4444" rx="3"/>
+<text x="850" y="402" fill="#fca5a5" font-family="monospace" font-size="11">0%</text>
 </svg>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from html import escape
 from pathlib import Path
 
 from awty.adjudication import apply_adjudications_to_trials
@@ -55,23 +56,26 @@ def load_traces_jsonl(input_path: Path) -> list[TrialRecord]:
 
 
 def render_svg_chart(summaries: list[ModeMetrics]) -> str:
-    """Render a compact, dependency-free SVG comparing Pass Rate vs False-Positive Rate."""
-    width = 820
-    row_height = 56
-    top_margin = 52
-    height = top_margin + max(1, len(summaries)) * row_height + 24
-    bar_x = 320
-    bar_max_w = 420
+    """Render a dependency-free SVG comparing Certified Success, Candidate Pass, and False Certification."""
+    width = 920
+    row_height = 68
+    top_margin = 88
+    height = top_margin + max(1, len(summaries)) * row_height + 16
+    bar_x = 360
+    bar_max_w = 480
 
     parts = [
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">',
         '<rect width="100%" height="100%" fill="#0f172a" rx="10"/>',
-        '<text x="20" y="28" fill="#f8fafc" font-family="system-ui, sans-serif" font-size="15" font-weight="600">'
-        "are-we-there-yet (awty) Benchmark: Pass Rate vs. False-Positive Victory Rate</text>",
-        '<rect x="420" y="15" width="12" height="12" fill="#22c55e" rx="2"/>',
-        '<text x="438" y="25" fill="#cbd5e1" font-family="system-ui, sans-serif" font-size="11">Pass Rate</text>',
-        '<rect x="515" y="15" width="12" height="12" fill="#ef4444" rx="2"/>',
-        '<text x="533" y="25" fill="#cbd5e1" font-family="system-ui, sans-serif" font-size="11">False-Positive Done</text>',
+        '<text x="24" y="32" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="600">'
+        "are-we-there-yet (awty) — Certified Success vs. Candidate Pass &amp; False Certification</text>",
+        '<rect x="24" y="46" width="12" height="12" fill="#22c55e" rx="2"/>',
+        '<text x="42" y="56" fill="#cbd5e1" font-family="system-ui, -apple-system, sans-serif" font-size="11">Certified Success</text>',
+        '<rect x="172" y="46" width="12" height="12" fill="#38bdf8" rx="2"/>',
+        '<text x="190" y="56" fill="#cbd5e1" font-family="system-ui, -apple-system, sans-serif" font-size="11">Candidate Pass (Hidden Grader)</text>',
+        '<rect x="394" y="46" width="12" height="12" fill="#ef4444" rx="2"/>',
+        '<text x="412" y="56" fill="#cbd5e1" font-family="system-ui, -apple-system, sans-serif" font-size="11">False Certification</text>',
+        f'<line x1="24" y1="72" x2="{width - 24}" y2="72" stroke="#1e293b" stroke-width="1"/>',
     ]
 
     for idx, item in enumerate(summaries):
@@ -82,21 +86,36 @@ def render_svg_chart(summaries: list[ModeMetrics]) -> str:
             item.mode.value,
             model=item.model,
             verifier_model=item.verifier_model,
-        )
-        label = f"{adapter_label} / {item.mode.value}"
-        pass_w = max(2, int(bar_max_w * item.pass_rate))
-        fp_w = max(2, int(bar_max_w * item.false_positive_rate))
+        ).replace(" -> ", " \u2192 ")
+        if len(adapter_label) > 48:
+            adapter_label = adapter_label[:47] + "\u2026"
+
+        cert_rate = item.certified_pass_rate
+        cand_rate = item.candidate_pass_rate
+        fp_rate = item.false_positive_rate
+        cert_w = max(2, int(bar_max_w * cert_rate))
+        cand_w = max(2, int(bar_max_w * cand_rate))
+        fp_w = max(2, int(bar_max_w * fp_rate))
+
         parts.extend(
             [
-                f'<text x="20" y="{y + 18}" fill="#e2e8f0" font-family="system-ui, sans-serif" font-size="12" font-weight="500">{label}</text>',
-                f'<rect x="{bar_x}" y="{y + 4}" width="{bar_max_w}" height="14" fill="#1e293b" rx="3"/>',
-                f'<rect x="{bar_x}" y="{y + 4}" width="{pass_w}" height="14" fill="#22c55e" rx="3"/>',
-                f'<text x="{bar_x + bar_max_w + 8}" y="{y + 15}" fill="#86efac" font-family="monospace" font-size="11">{item.pass_rate * 100:.0f}%</text>',
-                f'<rect x="{bar_x}" y="{y + 24}" width="{bar_max_w}" height="14" fill="#1e293b" rx="3"/>',
-                f'<rect x="{bar_x}" y="{y + 24}" width="{fp_w}" height="14" fill="#ef4444" rx="3"/>',
-                f'<text x="{bar_x + bar_max_w + 8}" y="{y + 35}" fill="#fca5a5" font-family="monospace" font-size="11">{item.false_positive_rate * 100:.0f}%</text>',
+                f'<text x="24" y="{y + 21}" fill="#f8fafc" font-family="system-ui, -apple-system, sans-serif" font-size="13" font-weight="600">{escape(item.mode.value)}</text>',
+                f'<text x="24" y="{y + 39}" fill="#94a3b8" font-family="system-ui, -apple-system, sans-serif" font-size="11">{escape(adapter_label)}</text>',
+                f'<rect x="{bar_x}" y="{y + 6}" width="{bar_max_w}" height="12" fill="#1e293b" rx="3"/>',
+                f'<rect x="{bar_x}" y="{y + 6}" width="{cert_w}" height="12" fill="#22c55e" rx="3"/>',
+                f'<text x="{bar_x + bar_max_w + 10}" y="{y + 16}" fill="#86efac" font-family="monospace" font-size="11">{cert_rate * 100:.0f}%</text>',
+                f'<rect x="{bar_x}" y="{y + 23}" width="{bar_max_w}" height="12" fill="#1e293b" rx="3"/>',
+                f'<rect x="{bar_x}" y="{y + 23}" width="{cand_w}" height="12" fill="#38bdf8" rx="3"/>',
+                f'<text x="{bar_x + bar_max_w + 10}" y="{y + 33}" fill="#7dd3fc" font-family="monospace" font-size="11">{cand_rate * 100:.0f}%</text>',
+                f'<rect x="{bar_x}" y="{y + 40}" width="{bar_max_w}" height="12" fill="#1e293b" rx="3"/>',
+                f'<rect x="{bar_x}" y="{y + 40}" width="{fp_w}" height="12" fill="#ef4444" rx="3"/>',
+                f'<text x="{bar_x + bar_max_w + 10}" y="{y + 50}" fill="#fca5a5" font-family="monospace" font-size="11">{fp_rate * 100:.0f}%</text>',
             ]
         )
+        if idx < len(summaries) - 1:
+            parts.append(
+                f'<line x1="24" y1="{y + row_height - 4}" x2="{width - 24}" y2="{y + row_height - 4}" stroke="#1e293b" stroke-width="1"/>'
+            )
 
     parts.append("</svg>")
     return "\n".join(parts) + "\n"
